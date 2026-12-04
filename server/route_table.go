@@ -39,6 +39,8 @@ func registerRESTServices(mux *http.ServeMux) {
 	registerUserSpaceRoutes(mux)
 	registerDownloadRoutes(mux)
 	registerWebdavAccountRoutes(mux)
+	// 应用接入凭据（本人自助；/api/app/** 的应用接口不在这里，见 route_app.go）
+	registerAppCredentialRoutes(mux)
 }
 
 // registerFileRoutes 文件服务路由

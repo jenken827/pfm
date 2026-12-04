@@ -380,6 +380,8 @@ func DeleteFile(ctx context.Context, req *native.DeleteFileReq) *models.Err {
 
 	// WebDAV 账号绑定目录被删除（进回收站）→ 自动禁用对应账号
 	DisableWebdavAccountsForDeletedRoots(ctx, allIDs)
+	// 应用凭据的命名空间根被删 → 同样自动禁用（否则要等下次请求才发现）
+	DisableAppCredentialsForDeletedRoots(ctx, allIDs)
 
 	llog.C(ctx).Infof("deleted %d files (including %d children)", len(allIDs), len(allChildrenIDs))
 	// 容量统计说明：软删后文件进入回收站，used_bytes 口径含回收站（物理仍占用），
@@ -1203,6 +1205,8 @@ func permanentlyDeleteFiles(ctx context.Context, allFileIDs []string, logLabel s
 
 	// WebDAV 账号绑定目录被永久删除 → 自动禁用对应账号
 	DisableWebdavAccountsForDeletedRoots(ctx, allFileIDs)
+	// 应用凭据的命名空间根被永久删除 → 同样自动禁用
+	DisableAppCredentialsForDeletedRoots(ctx, allFileIDs)
 
 	llog.L().Infof("%s %d files", logLabel, len(allFileIDs))
 }

@@ -23,6 +23,8 @@ var rootCmd = &cobra.Command{
   cleanup-storage-orphans 扫描存储提供者远端、回收数据库无记录的孤儿文件（逆向孤儿，支持多提供者）
   direct-link       取文件在存储提供者上的下载直链（打表/验证用，不经过服务端中转）
   decrypt           按 file_locations id 解密本地加密文件
+  app-credential    应用接入凭据（签发 / 列出 / 撤销）
+  app-audit         应用访问审计（prune 按天清理）
   version           显示版本信息`,
 	// 无子命令时显示帮助
 	Run: func(cmd *cobra.Command, args []string) {

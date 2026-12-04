@@ -141,6 +141,8 @@ func autoMigrate() error {
 		&entity.UserORM{},
 		&entity.WebdavAccountORM{},
 		&entity.McpTokenORM{},
+		&entity.AppCredentialORM{},
+		&entity.AppAccessLogORM{},
 	); err != nil {
 		return err
 	}

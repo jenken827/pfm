@@ -36,6 +36,10 @@ func route(mux *http.ServeMux) {
 	// 头像上传为 multipart，需自行鉴权，故注册在鉴权 mux 之外
 	authMux.HandleFunc("/api/user/profile/avatar", api.UploadAvatarHandler)
 	mux.Handle("/api/", restAuthMiddleware(authMux))
+
+	// --- 应用接入接口（App 凭据鉴权，独立 mux + 白名单）---
+	// 必须单独注册：/api/ 那条 JWT 路由不认 pfm_app_ 令牌，App 也不能进 /api/ 的整张表。
+	appRoute(mux)
 }
 
 // healthRoute 健康检查路由

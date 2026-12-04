@@ -24,6 +24,8 @@ PFM(Personal File Manager)是一款个人文件管理系统。前端使用 Flutt
 - 离线下载
 - 用户之间目录隔离，可以通过分享功能共享数据
 - 历史版本
+- 应用接入：其他自研应用可以把附件直接存到 PFM（App 凭据 + `/api/app` + Go SDK），
+  与相册备份共享同一份物理副本
 
 ## 当前实现概览
 
@@ -281,6 +283,38 @@ Web UI 也有「MCP 令牌」页（`#/mcp`）：签发 / 查看 / 撤销，创�
 - 令牌限定根目录时，令牌视角的 `/` 就是那个目录，路径解析天然出不去；`..` 一律拒绝。
 - 每次调用记一行审计日志（工具 / 用户 / 令牌 id / 耗时 / 路径类参数），正文与凭据不记。
 - 工具可扩展：`kind=tool` 插件提供额外工具，在 MCP 里叫 `<tool_id>.<name>`；协议版本协商、鉴权、scope、审计仍由核心统一处理，插件需要文件字节时走宿主回调（凭据是本次调用临时签发的，5 分钟失效）。
+
+## 应用接入（其他自研应用的文件后端）
+
+除了人和 AI 客户端，PFM 还可以给**自研业务应用**当文件后端：应用把附件字节交给 PFM，
+自己只留 `file_id` 与元数据，于是「记账小票」与「相册备份」里的同一张图只占一份物理空间
+（内容按 BLAKE3 去重，删除时按 hash 引用计数跳过仍被别的记录引用的副本）。
+
+凭据是**账户级之外**的第三类长期凭据（与 WebDAV 账号、MCP 令牌并列），刻意做小：
+
+- `pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
+- 令牌明文形如 `pfm_app_…`，库里只存 sha256，明文只打印一次；撤销 = 删行，立即失效；
+- 凭据绑定**一棵子树**：应用视角的 `/` 就是 `--root` 那个目录，越界一律按"不存在"拒绝；
+- scope 只有四个：`read` / `write` / `delete` / `ticket`，默认全空；没有分享、没有管理员、
+  没有离线下载；
+- 应用接口挂在 `/api/app/**`，是独立的路由白名单，`/api/admin/**`、令牌管理、WebDAV 账号
+  这些路径在那一侧**不注册**；
+- 每次调用异步写一行审计（`app_access_logs`：凭据 / 路径 / 状态码 / 字节 / 耗时 / 来源 IP），
+  按凭据限频（默认突发 600、约 50 rps），超频返回 `RATE_LIMIT_EXCEEDED`；
+- 审计表不自动清理：`pfm app-audit prune --days 90 [--dry-run]` 交给定时任务。
+
+接入用同仓库的 Go SDK（`github.com/jenken827/pfm-proto/client`）：
+
+```go
+c, _ := client.New(client.Config{BaseURL: pfmURL, Token: pfmToken})
+dir, _ := c.EnsureDir(ctx, "homekeeper/2026/10")
+up, _ := c.UploadBytes(ctx, dir, "a.jpg", data)   // 命中秒传时零字节
+body, meta, _ := c.Content(ctx, up.GetFileId(), client.ContentOptions{Thumb: "large"})
+```
+
+默认是**代理**模式：应用前端拿到的始终是应用自己域名下的稳定 URL，由它服务端带凭据去 PFM
+取字节再转发——PFM 不必暴露到公网，应用凭据也永远不进浏览器。需要直连时用
+`c.Ticket(...)` 换单文件短期票据。
 
 ## 配置示例
 
