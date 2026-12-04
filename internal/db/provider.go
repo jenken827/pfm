@@ -101,6 +101,12 @@ func DeleteStorageProvider(ids []uint32) error {
 			llog.L().Errorf("delete storage providers failed, ids: %v, err: %v", ids, err)
 			return err
 		}
+		// 绑定列（user_spaces / files 的 bound_provider_ids）没有外键，不一起清理
+		// 就会留下悬空 id，展示层翻不出名字（表现为裸 ID:8）
+		if err := RemoveProviderIdsFromBindings(tx, ids); err != nil {
+			llog.L().Errorf("clean bound_provider_ids for deleted providers failed, ids: %v, err: %v", ids, err)
+			return err
+		}
 		return nil
 	})
 }
