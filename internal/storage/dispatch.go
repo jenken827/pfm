@@ -137,15 +137,15 @@ func dispatchToProviders(ctx context.Context, ur *entity.UploadRecordORM, target
 			providerID, expectedTotal, actualTotal)
 	}
 
-	// 3. 计算需要上传的提供者
-	var needUploadProviders []uint32
-	for _, pid := range targetProviderIds {
-		if !completedProviderMap[pid] {
-			needUploadProviders = append(needUploadProviders, pid)
-		}
-	}
+	// 3. 计算需要上传的提供者。
+	// 只判「分片完整」不够：同一 hash 的旧副本可能是明文，而目标目录要求加密
+	// （或反之）。这种完成副本不能直接复用，否则 SYNC 任务会被误判为
+	// 「目标 provider 都已有文件」而跳过，加密永远不生效。
+	_, _, targetEncrypt := getUploadContext(ur)
+	completedEncrypted := completedEncryptMap(existingLocations)
+	needUploadProviders := providersNeedingUpload(targetProviderIds, completedProviderMap, completedEncrypted, targetEncrypt, providerCanEncrypt)
 
-	// 4. 如果所有提供者都已有文件，直接完成。
+	// 4. 如果所有提供者都已有可用文件，直接完成。
 	// 注意：此时并没有真正上传，但文件记录仍必须标为就绪——同一份内容以不同文件名
 	// 再上传一次（或离线下载改名入库）时，内容早就在 provider 里，若不补标，
 	// 新记录会永远停在"未就绪"（前端显示未就绪、无法预览）。
@@ -158,7 +158,9 @@ func dispatchToProviders(ctx context.Context, ur *entity.UploadRecordORM, target
 
 	// 5. 根据任务类型选择不同的上传策略
 	if isSyncTask {
-		// 同步任务：必须有已完成的提供者才能同步
+		// 同步任务：必须有已完成的提供者才能同步。completedProviderMap 是
+		// 「有完整分片」的源候选，不按目标加密状态过滤——明文源也可以下载后
+		// 重新加密上传，不能因为加密状态不匹配就认为没有源。
 		if len(completedProviderMap) == 0 {
 			llog.C(ctx).Errorf("sync task has no source provider, hash: %s", *ur.FileHash)
 			markUploadFailed(ctx, ur, "no available source provider for sync task")

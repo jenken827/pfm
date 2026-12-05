@@ -384,15 +384,16 @@ func handleInstantUpload(
 		}
 	}
 
-	// 检查已有副本的加密状态是否与目标目录匹配
-	// 如果不匹配，需要重新上传（不能复用加密状态不同的副本）
+	// 检查已有副本的加密状态是否与目标目录匹配。
+	// 不匹配就不能复用；但 provider 没有 encryption_key 时只能落明文，
+	// 明文已经是它的最终形态，不能反复触发重传。
 	existingEncryptMap := buildExistingEncryptMap(existingLocations)
 	for pid, isComplete := range completeProviderMap {
 		if !isComplete {
 			continue
 		}
 		existingEncrypted := existingEncryptMap[pid]
-		if existingEncrypted != targetEncrypt {
+		if !storage.LocationMatchesTargetEncryption(pid, existingEncrypted, targetEncrypt) {
 			llog.C(ctx).Infof("provider %d encryption mismatch: existing=%v, target=%v, need re-upload",
 				pid, existingEncrypted, targetEncrypt)
 			delete(completeProviderMap, pid)
