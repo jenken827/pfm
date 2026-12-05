@@ -293,6 +293,8 @@ Web UI 也有「MCP 令牌」页（`#/mcp`）：签发 / 查看 / 撤销，创�
 凭据是**账户级之外**的第三类长期凭据（与 WebDAV 账号、MCP 令牌并列），刻意做小：
 
 - `pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
+- `pfm app-credential list [--user <用户名>]` 列出凭据，并显示每条凭据的**根目录**（相对用户根，
+  如 `/homekeeper`）；`create` 的 stderr 摘要里也会打印 root 的 file_id；
 - 令牌明文形如 `pfm_app_…`，库里只存 sha256，明文只打印一次；撤销 = 删行，立即失效；
 - 凭据绑定**一棵子树**：应用视角的 `/` 就是 `--root` 那个目录，越界一律按"不存在"拒绝；
 - scope 只有四个：`read` / `write` / `delete` / `ticket`，默认全空；没有分享、没有管理员、

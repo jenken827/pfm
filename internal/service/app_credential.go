@@ -237,6 +237,8 @@ func validateAppRootFolder(ctx context.Context, ownerID, rootID string) (string,
 // buildAppCredentialInfos ORM → 对外视图（脱敏：不含 token_hash）
 func buildAppCredentialInfos(rows []*entity.AppCredentialORM) ([]*native.AppCredentialInfo, *models.Err) {
 	infos := make([]*native.AppCredentialInfo, 0, len(rows))
+	resolver := db.NewFilePathResolver()
+	userRoots := make(map[string]string)
 	for _, row := range rows {
 		info := &native.AppCredentialInfo{
 			Id:                  row.Id,
@@ -263,7 +265,7 @@ func buildAppCredentialInfos(rows []*entity.AppCredentialORM) ([]*native.AppCred
 			if user, err := db.GetUserByID(ownerID); err == nil {
 				info.OwnerName = user.Username
 			}
-			if path, err := folderDisplayPath(utils.DerefString(row.RootFolderId)); err == nil {
+			if path, err := folderDisplayPath(resolver, userRoots, ownerID, utils.DerefString(row.RootFolderId)); err == nil {
 				info.RootFolderPath = strPtr(path)
 			}
 		}
@@ -272,23 +274,31 @@ func buildAppCredentialInfos(rows []*entity.AppCredentialORM) ([]*native.AppCred
 	return infos, nil
 }
 
-// folderDisplayPath 把目录 ID 拼成 "/a/b" 形式（最多上溯 32 层，够展示用）
-func folderDisplayPath(folderID string) (string, error) {
+// folderDisplayPath 把目录 ID 拼成相对用户根的 "/a/b" 形式。
+//
+// 用户根目录在库里是一个以 UUID 命名的隐藏节点，展示时要从结果里去掉；
+// 凭据根本身就是用户根时返回 "/"。resolver / userRoots 由调用方复用，
+// 避免同一批凭据对同一 owner 反复查 user_spaces。
+func folderDisplayPath(resolver *db.FilePathResolver, userRoots map[string]string, ownerID, folderID string) (string, error) {
 	if folderID == "" {
 		return "", gorm.ErrRecordNotFound
 	}
-	names := make([]string, 0, 8)
-	current := folderID
-	for depth := 0; depth < 32 && current != ""; depth++ {
-		file, err := db.GetFileByID(current)
-		if err != nil || file == nil {
-			return "", gorm.ErrRecordNotFound
+	stopAt, ok := userRoots[ownerID]
+	if !ok {
+		if space, err := db.GetUserSpaceByUserID(ownerID); err == nil && space != nil {
+			stopAt = utils.DerefString(space.RootFileId)
 		}
-		names = append(names, utils.DerefString(file.Name))
-		current = utils.DerefString(file.ParentId)
+		userRoots[ownerID] = stopAt
 	}
-	for i, j := 0, len(names)-1; i < j; i, j = i+1, j-1 {
-		names[i], names[j] = names[j], names[i]
+	if stopAt == "" {
+		return "", gorm.ErrRecordNotFound
 	}
-	return "/" + strings.Join(names, "/"), nil
+	path, err := resolver.DirPath(folderID, stopAt)
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		return "", gorm.ErrRecordNotFound
+	}
+	return path, nil
 }

@@ -171,17 +171,47 @@ func runAppCredentialList(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(os.Stderr, "没有应用凭据")
 		return nil
 	}
-	fmt.Printf("%-6s %-10s %-12s %-14s %-24s %-8s %-22s %-22s\n",
-		"ID", "用户", "应用", "标签", "scopes", "启用", "过期", "最后使用")
+	resolver := db.NewFilePathResolver()
+	userRoots := make(map[string]string)
+	fmt.Printf("%-6s %-10s %-12s %-14s %-28s %-24s %-8s %-22s %-22s\n",
+		"ID", "用户", "应用", "标签", "根目录", "scopes", "启用", "过期", "最后使用")
 	for _, row := range rows {
-		fmt.Printf("%-6d %-10s %-12s %-14s %-24s %-8v %-22s %-22s\n",
+		fmt.Printf("%-6d %-10s %-12s %-14s %-28s %-24s %-8v %-22s %-22s\n",
 			utils.DerefUint32(row.Id), shortUser(utils.DerefString(row.OwnerId)),
 			utils.DerefString(row.ClientId), utils.DerefString(row.Name),
+			credentialRootPath(row, resolver, userRoots),
 			utils.DerefString(row.Scopes), utils.DerefBool(row.Enabled),
 			describeExpire(row.ExpiresAt), describeTime(row.LastUsedAt, "从未"),
 		)
 	}
 	return nil
+}
+
+// credentialRootPath 渲染凭据的权限目录（相对用户根），例如 /homekeeper。
+//
+// 取不到可读路径时退回 root file_id，保证这一列始终有值；userRoots 缓存
+// owner → 用户根目录，避免同一 owner 的多条凭据重复查 user_spaces。
+func credentialRootPath(row *entity.AppCredentialORM, resolver *db.FilePathResolver, userRoots map[string]string) string {
+	rootID := utils.DerefString(row.RootFolderId)
+	if rootID == "" {
+		return "-"
+	}
+	ownerID := utils.DerefString(row.OwnerId)
+	stopAt, ok := userRoots[ownerID]
+	if !ok {
+		if space, err := db.GetUserSpaceByUserID(ownerID); err == nil && space != nil {
+			stopAt = utils.DerefString(space.RootFileId)
+		}
+		userRoots[ownerID] = stopAt
+	}
+	if stopAt == "" {
+		// 没有 UserSpace 时不要拼上用户根目录的 UUID，直接显示 root id
+		return rootID
+	}
+	if path, err := resolver.DirPath(rootID, stopAt); err == nil && path != "" {
+		return path
+	}
+	return rootID
 }
 
 // runAppCredentialRevoke 撤销应用凭据
