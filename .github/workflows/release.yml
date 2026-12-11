@@ -32,7 +32,7 @@ jobs:
       dry_run: ${{ steps.v.outputs.dry_run }}
     steps:
       - name: 检出本仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # 手工补发必须构建 tag 指向的提交，而不是分支 HEAD
           ref: ${{ inputs.tag || github.ref }}
@@ -80,12 +80,12 @@ jobs:
           - { platform: windows-amd64, goos: windows, goarch: amd64 }
     steps:
       - name: 检出本仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: 安装 Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -126,7 +126,7 @@ jobs:
           ls -l dist
 
       - name: 上传构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pkg-${{ matrix.platform }}
           path: dist/*
@@ -140,14 +140,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出本仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           # 发布说明要按 tag 算变更范围
           fetch-depth: 0
 
       - name: 汇总各平台包
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           merge-multiple: true
