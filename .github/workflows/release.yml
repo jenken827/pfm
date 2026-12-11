@@ -1,6 +1,7 @@
 name: 发布
 
-# 推 v* tag 触发：交叉编译 linux-amd64 与 windows-amd64 两个版本，建 GitHub Release 并上传资产。
+# 推 v* tag 触发：先跑 CI 校验（复用 ci.yml），再过交叉编译 linux-amd64 与 windows-amd64，
+# 建 GitHub Release 并上传资产。测试不过不会打包发版。
 # 手工补发：Actions 页面 Run workflow 填 tag（须已存在）；tag 留空则只构建、不发布。
 # 重复执行会覆盖同名资产，不会重复建 Release。
 
@@ -63,9 +64,13 @@ jobs:
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "dry_run=false" >> "$GITHUB_OUTPUT"
 
+  ci:
+    name: CI 校验
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: 构建 ${{ matrix.platform }}
-    needs: meta
+    needs: [meta, ci]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true

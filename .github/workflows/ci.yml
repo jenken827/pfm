@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 发布流水线（release.yml）复用同一套检查：测试不过就不打包发版
+  workflow_call:
 
 permissions:
   contents: read
