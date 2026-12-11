@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+# 推送前钩子：跑本地等价 CI（scripts/check.sh），没过就不推。
+#
+# 安装（每个克隆各做一次）：git config core.hooksPath .githooks
+# 临时跳过：SKIP_CHECK=1 git push
+set -eu
+
+[ "${SKIP_CHECK:-0}" = "1" ] && { echo "SKIP_CHECK=1，跳过本地检查"; exit 0; }
+
+echo "推送前检查（scripts/check.sh；跳过用 SKIP_CHECK=1 git push）"
+exec bash scripts/check.sh

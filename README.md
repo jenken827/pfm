@@ -165,6 +165,19 @@ bash dev.sh build android           # 构建 APK，产物另存 release/
 
 构建产物是单个自包含的 Go 二进制，怎么常驻（systemd、容器、进程管理器…）由部署方决定；配置文件默认读 `<DataDir>/config.yaml`，也可用 `-c` 指定。改了 `server/webui/` 需要重新 `bash dev.sh build` 才会生效。
 
+### 提交前检查
+
+`scripts/check.sh` 与 CI（`ci.yml`）跑同一套检查：gofmt、`go vet`、`go build`、`go test`、Web UI 测试。
+
+```bash
+bash scripts/check.sh                # 全量
+bash scripts/check.sh --fast         # 只做格式 / vet / 编译
+
+git config core.hooksPath .githooks  # 可选：装成 pre-push 钩子，推送前自动跑
+```
+
+装了钩子后，临时跳过用 `SKIP_CHECK=1 git push`。
+
 ## 如何开发驱动
 
 驱动只负责「字节怎么进、怎么出」，目录树、移动、重命名、回收站、秒传判定、副本调度、权限与加密编排全在核心完成。所以对接一个网盘通常只用到它官方 API 的少数几类接口：上传、下载（或取直链），需要按目录寻址时再加一个列目录。
