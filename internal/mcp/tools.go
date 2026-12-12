@@ -502,10 +502,19 @@ func toolDownloadLink() *Tool {
 				"path":       res.DisplayPath(file),
 				"size":       fieldSize(file),
 				"expires_in": downloadLinkTTLText,
-				"url":        base + "/api/file/stream/download?ticket=" + url.QueryEscape(ticket),
+				"url":        downloadStreamURL(base, fieldID(file), ticket),
 			}), nil
 		},
 	}
+}
+
+// downloadStreamURL 拼单文件下载地址。
+//
+// file_id 是 DownloadFileHandler 的必填查询参数（票据只含文件 id 的签名，
+// 不会替代这个参数）：少了它请求只会得到 400 file_id is required。
+func downloadStreamURL(base, fileID, ticket string) string {
+	return base + "/api/file/stream/download?file_id=" + url.QueryEscape(fileID) +
+		"&ticket=" + url.QueryEscape(ticket)
 }
 
 // ===== share_links_list =====
