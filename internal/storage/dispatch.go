@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jenken827/pfm-plugin-sdk/driver/cryptostream"
 	"github.com/jenken827/pfm-plugin-sdk/driver/types"
@@ -105,58 +106,72 @@ func Dispatch(ctx context.Context, ur *entity.UploadRecordORM) {
 	dispatchToProviders(ctx, ur, targetProviderIds, isSyncTask)
 }
 
+// SYNC 任务在「同 hash 的真实上传还在跑」时的等待参数：
+// 同一份内容短时间内被推第二次（照片库重复、WebDAV 客户端重试）时，秒传/
+// 同步任务会在源上传完成之前就开跑。此时 completedProviderMap 为空，直接判
+// 「无源」会让这次上传必然失败，而且 SYNC 记录没有暂存文件，之后没有任何
+// 路径能自愈（点重试只会复读同一条错误）。所以这里先等源上传出结果。
+const (
+	syncSourceWaitInterval = 2 * time.Second
+	syncSourceWaitAttempts = 90 // 约 3 分钟
+)
+
 // dispatchToProviders 分发上传任务到各存储提供者
 
 // dispatchToProviders 分发上传任务到各存储提供者
 func dispatchToProviders(ctx context.Context, ur *entity.UploadRecordORM, targetProviderIds []uint32, isSyncTask bool) {
-	// 1. 查询文件已经在哪些存储提供者上
-	existingLocations, err := db.GetFileLocationsByBlake3Hash(*ur.FileHash)
-	if err != nil {
-		llog.C(ctx).Errorf("get existing file locations failed: %v", err)
-	}
-
-	// 2. 构建已存在的提供者映射（按提供者分组）
-	providerChunksMap := make(map[uint32][]*entity.FileLocationORM)
-	for _, loc := range existingLocations {
-		providerChunksMap[*loc.ProviderId] = append(providerChunksMap[*loc.ProviderId], loc)
-	}
-
-	// 3. 检查每个提供者的所有分片是否都完成
-	// 用 CheckProviderComplete 统一判定：它容忍 chunk_total 为 nil 的行
-	// （未完成/预建的位置行没有 chunk_total，直接解引用会 panic）。
-	completedProviderMap := make(map[uint32]bool)
-	for providerID, chunks := range providerChunksMap {
-		complete, expectedTotal, actualTotal := CheckProviderComplete(chunks)
-		if complete {
-			completedProviderMap[providerID] = true
-			llog.C(ctx).Infof("provider %d is available with all %d chunks completed",
-				providerID, expectedTotal)
-			continue
-		}
-		llog.C(ctx).Debugf("provider %d incomplete: expected %d chunks, got %d",
-			providerID, expectedTotal, actualTotal)
-	}
-
-	// 3. 计算需要上传的提供者。
-	// 只判「分片完整」不够：同一 hash 的旧副本可能是明文，而目标目录要求加密
-	// （或反之）。这种完成副本不能直接复用，否则 SYNC 任务会被误判为
-	// 「目标 provider 都已有文件」而跳过，加密永远不生效。
 	_, _, targetEncrypt := getUploadContext(ur)
-	completedEncrypted := completedEncryptMap(existingLocations)
-	needUploadProviders := providersNeedingUpload(targetProviderIds, completedProviderMap, completedEncrypted, targetEncrypt, providerCanEncrypt)
 
-	// 4. 如果所有提供者都已有可用文件，直接完成。
-	// 注意：此时并没有真正上传，但文件记录仍必须标为就绪——同一份内容以不同文件名
-	// 再上传一次（或离线下载改名入库）时，内容早就在 provider 里，若不补标，
-	// 新记录会永远停在"未就绪"（前端显示未就绪、无法预览）。
-	if len(needUploadProviders) == 0 {
-		llog.C(ctx).Infof("file already exists in all target providers, hash: %s", *ur.FileHash)
-		markFileReadyIfVersionMatches(ctx, ur)
-		completeUpload(ur)
-		return
+	var (
+		existingLocations    []*entity.FileLocationORM
+		completedProviderMap map[uint32]bool
+		needUploadProviders  []uint32
+	)
+	for attempt := 0; ; attempt++ {
+		existingLocations, completedProviderMap, needUploadProviders =
+			planProviderUploads(ctx, ur, targetProviderIds, targetEncrypt, attempt == 0)
+
+		// 如果所有提供者都已有可用文件，直接完成。
+		// 注意：此时并没有真正上传，但文件记录仍必须标为就绪——同一份内容以不同文件名
+		// 再上传一次（或离线下载改名入库）时，内容早就在 provider 里，若不补标，
+		// 新记录会永远停在"未就绪"（前端显示未就绪、无法预览）。
+		if len(needUploadProviders) == 0 {
+			llog.C(ctx).Infof("file already exists in all target providers, hash: %s", *ur.FileHash)
+			markFileReadyIfVersionMatches(ctx, ur)
+			completeUpload(ur)
+			return
+		}
+
+		// 普通上传不需要源；SYNC 已经有完整源也可以直接开始。
+		if !isSyncTask || len(completedProviderMap) > 0 {
+			break
+		}
+
+		// SYNC 且没有任何完整源：只有当同 hash 的真实上传仍在进行时才值得等，
+		// 否则就是真的没源（旧副本都已被删/标记失败），立刻失败。
+		if !db.HasActiveUploadTaskByHash(*ur.FileHash) {
+			break
+		}
+		if attempt >= syncSourceWaitAttempts {
+			llog.C(ctx).Warnf("sync source still uploading after %d attempts, stop waiting, hash: %s",
+				syncSourceWaitAttempts, *ur.FileHash)
+			break
+		}
+		if attempt == 0 {
+			llog.C(ctx).Infof("sync task is waiting for the in-flight upload of the same hash, hash: %s",
+				*ur.FileHash)
+		}
+		select {
+		case <-ctx.Done():
+			llog.C(ctx).Warnf("sync wait canceled: %v, hash: %s", ctx.Err(), *ur.FileHash)
+		case <-time.After(syncSourceWaitInterval):
+		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
 
-	// 5. 根据任务类型选择不同的上传策略
+	// 根据任务类型选择不同的上传策略
 	if isSyncTask {
 		// 同步任务：必须有已完成的提供者才能同步。completedProviderMap 是
 		// 「有完整分片」的源候选，不按目标加密状态过滤——明文源也可以下载后
@@ -172,6 +187,56 @@ func dispatchToProviders(ctx context.Context, ur *entity.UploadRecordORM, target
 		// 普通上传：从临时文件上传
 		uploadFromTempFile(ctx, ur, needUploadProviders)
 	}
+}
+
+// planProviderUploads 读取该 hash 现有位置，算出「已完整的 provider」和
+// 「还需要上传的 provider」。verbose 只在首次尝试时为 true，避免等待期间
+// 每轮都刷一遍 provider 日志。
+func planProviderUploads(ctx context.Context, ur *entity.UploadRecordORM, targetProviderIds []uint32, targetEncrypt, verbose bool) ([]*entity.FileLocationORM, map[uint32]bool, []uint32) {
+	existingLocations, err := db.GetFileLocationsByBlake3Hash(*ur.FileHash)
+	if err != nil {
+		// 查库失败按「没有现有副本」处理（与改造前的行为一致）：宁可多传一次，
+		// 也不能因为读不到位置就把任务误判成「所有 provider 都已有文件」。
+		llog.C(ctx).Errorf("get existing file locations failed: %v", err)
+		existingLocations = nil
+	}
+
+	// 构建已存在的提供者映射（按提供者分组）
+	providerChunksMap := make(map[uint32][]*entity.FileLocationORM)
+	for _, loc := range existingLocations {
+		if loc.ProviderId == nil {
+			continue
+		}
+		providerChunksMap[*loc.ProviderId] = append(providerChunksMap[*loc.ProviderId], loc)
+	}
+
+	// 检查每个提供者的所有分片是否都完成
+	// 用 CheckProviderComplete 统一判定：它容忍 chunk_total 为 nil 的行
+	// （未完成/预建的位置行没有 chunk_total，直接解引用会 panic）。
+	completedProviderMap := make(map[uint32]bool)
+	for providerID, chunks := range providerChunksMap {
+		complete, expectedTotal, actualTotal := CheckProviderComplete(chunks)
+		if complete {
+			completedProviderMap[providerID] = true
+			if verbose {
+				llog.C(ctx).Infof("provider %d is available with all %d chunks completed",
+					providerID, expectedTotal)
+			}
+			continue
+		}
+		if verbose {
+			llog.C(ctx).Debugf("provider %d incomplete: expected %d chunks, got %d",
+				providerID, expectedTotal, actualTotal)
+		}
+	}
+
+	// 计算需要上传的提供者。
+	// 只判「分片完整」不够：同一 hash 的旧副本可能是明文，而目标目录要求加密
+	// （或反之）。这种完成副本不能直接复用，否则 SYNC 任务会被误判为
+	// 「目标 provider 都已有文件」而跳过，加密永远不生效。
+	completedEncrypted := completedEncryptMap(existingLocations)
+	needUploadProviders := providersNeedingUpload(targetProviderIds, completedProviderMap, completedEncrypted, targetEncrypt, providerCanEncrypt)
+	return existingLocations, completedProviderMap, needUploadProviders
 }
 
 // uploadFromTempFile 从临时文件上传
