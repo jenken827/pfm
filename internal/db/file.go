@@ -849,6 +849,51 @@ func CountActiveUploadRecordsByHash(hash string) (int64, error) {
 	return count, nil
 }
 
+// HasActiveUploadTaskByHash 判断该 hash 是否还有真实上传任务在进行中
+// （task_type=UPLOAD 且 PENDING/UPLOADING）。
+//
+// 与上面的 CountActiveUploadRecordsByHash 区别：那个把 SYNC 记录也算进去，
+// 而 SYNC 任务自己不会产出「完整源」——用它判断「值不值得等源」会永远为真。
+func HasActiveUploadTaskByHash(hash string) bool {
+	if hash == "" {
+		return false
+	}
+
+	ctx := context.Background()
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.UploadRecordORM{}).
+		Where("file_hash = ? AND task_type = ? AND task_status IN ?", hash,
+			int32(native.UploadTaskType_UPLOAD),
+			[]int32{int32(native.UploadStatus_PENDING), int32(native.UploadStatus_UPLOADING)}).
+		Count(&count).Error
+	if err != nil {
+		llog.L().Errorf("count active upload task by hash failed: %v", err)
+		return false
+	}
+	return count > 0
+}
+
+// CountActiveUploadsByTempPath 统计仍在用该暂存文件的活跃上传记录数。
+//
+// 暂存目录按内容寻址（TempDir/<hash>/），同一份内容被并发上传时会共用同一
+// 目录：清理时若按目录整删，会把别人的分发源一起删掉。
+func CountActiveUploadsByTempPath(tempPath string) (int64, error) {
+	if tempPath == "" {
+		return 0, nil
+	}
+
+	ctx := context.Background()
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.UploadRecordORM{}).
+		Where("temp_path = ? AND task_status IN ?", tempPath,
+			[]int32{int32(native.UploadStatus_PENDING), int32(native.UploadStatus_UPLOADING)}).
+		Count(&count).Error
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // ArchiveHashAsHistoryIfAbsent 将 hash 幂等归档为该文件的历史记录（防孤儿）。
 // 场景：并发覆盖中版本落后的上传，其内容可能已分发到存储提供者，但 file
 // 记录已被更新的内容接管。若该 hash 既不在 file 当前 hash 也不在历史中，

@@ -1412,10 +1412,30 @@ func UploadWebdavFromTemp(ctx context.Context, req *native.UploadSmallReq, tempP
 	return newFileRecord, nil
 }
 
-// removeWebdavTemp 清理 webdav 上传的规范临时目录 TempDir/<hash>/
+// removeWebdavTemp 清理 webdav 上传留下的暂存文件。
+//
+// 只删这一个文件，绝不 RemoveAll 整个 TempDir/<hash>/：暂存目录按内容寻址，
+// 同一份内容被并发上传（同 hash 不同名、客户端重试）时会有多个记录共用该目录，
+// 整目录删除会把别人正在分发的源一起删掉——那正是「source file not found →
+// 所有 provider 失败 → 记录永久失败」的来源。
+// 另外，若还有活跃上传记录指着这个暂存文件，也跳过（交给 janitor 回收）。
 func removeWebdavTemp(tempPath string) {
-	if err := os.RemoveAll(filepath.Dir(tempPath)); err != nil {
-		llog.L().Warnf("cleanup webdav temp dir failed: %v", err)
+	if tempPath == "" {
+		return
+	}
+	if n, err := db.CountActiveUploadsByTempPath(tempPath); err == nil && n > 0 {
+		llog.L().Infof("keep webdav temp, %d active upload(s) still use it: %s", n, tempPath)
+		return
+	}
+	if err := os.Remove(tempPath); err != nil && !os.IsNotExist(err) {
+		llog.L().Warnf("cleanup webdav temp file failed: %v, path: %s", err, tempPath)
+		return
+	}
+	// 目录空了才删；还有 chunks/ 之类的子目录时 os.Remove 会失败，忽略即可。
+	if dir := filepath.Dir(tempPath); dir != "" {
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+			llog.L().Debugf("webdav temp dir not empty, keep it: %v, path: %s", err, dir)
+		}
 	}
 }
 
