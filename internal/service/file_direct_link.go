@@ -64,7 +64,8 @@ func GetFileDirectLink(ctx context.Context, req *native.DirectLinkFileReq) (*nat
 		return nil, directLinkUnavailable("文件在你的存储提供者上没有副本")
 	}
 
-	providerID, providerLocations, mErr := selectDirectLinkProvider(locations, req.ProviderId)
+	providerID, providerLocations, mErr := selectDirectLinkProvider(locations, req.ProviderId,
+		fileReadProviderIDs(ctx, file))
 	if mErr != nil {
 		return nil, mErr
 	}
@@ -110,9 +111,10 @@ func loadDirectLinkLocations(fileID string) (*entity.FileORM, []*entity.FileLoca
 	return file, locations, nil
 }
 
-// selectDirectLinkProvider 选源：显式指定则只用它；否则按配置决定是否优先挑可直链的提供者
+// selectDirectLinkProvider 选源：显式指定则只用它；否则按配置决定是否优先挑可直链的提供者。
+// 自动选源沿用目录读取顺序（preferred）+ 全局 sort_order 的排序口径。
 func selectDirectLinkProvider(locations []*entity.FileLocationORM,
-	requested *uint32) (uint32, []*entity.FileLocationORM, *models.Err) {
+	requested *uint32, preferred []uint32) (uint32, []*entity.FileLocationORM, *models.Err) {
 	if requested != nil {
 		locs, err := storage.GetCompleteProviderLocations(locations, *requested)
 		if err != nil {
@@ -122,12 +124,12 @@ func selectDirectLinkProvider(locations []*entity.FileLocationORM,
 	}
 
 	if directLinkPreferDirectable() {
-		if pid, locs, ok := firstDirectableProvider(locations); ok {
+		if pid, locs, ok := firstDirectableProvider(locations, preferred); ok {
 			return pid, locs, nil
 		}
 	}
 
-	providerID, locs, err := storage.SelectBestSourceProvider(locations)
+	providerID, locs, err := storage.SelectBestSourceProviderWithPreferred(locations, preferred)
 	if err != nil {
 		// 选不到可用提供者（副本不完整 / 提供者未启用）：对客户端而言同样是"直链不可用"，
 		// 动作都是回退代理下载，所以不额外区分业务码
@@ -138,8 +140,9 @@ func selectDirectLinkProvider(locations []*entity.FileLocationORM,
 }
 
 // firstDirectableProvider 按既有选源优先级找第一个"能直链"的提供者（prefer_directable_provider）
-func firstDirectableProvider(locations []*entity.FileLocationORM) (uint32, []*entity.FileLocationORM, bool) {
-	ordered, err := storage.OrderedCompleteProviders(locations)
+func firstDirectableProvider(locations []*entity.FileLocationORM,
+	preferred []uint32) (uint32, []*entity.FileLocationORM, bool) {
+	ordered, err := storage.OrderedCompleteProvidersWithPreferred(locations, preferred)
 	if err != nil {
 		return 0, nil, false
 	}

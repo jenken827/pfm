@@ -175,6 +175,16 @@ func DownloadAndMergeFile(
 // 这是选源的**唯一排序口径**：SelectBestSourceProvider 与直链的"优先挑可直链提供者"
 // 都走这里，避免两处各写一份排序导致行为漂移。
 func OrderedCompleteProviders(locations []*entity.FileLocationORM) ([]uint32, error) {
+	return OrderedCompleteProvidersWithPreferred(locations, nil)
+}
+
+// OrderedCompleteProvidersWithPreferred 与 OrderedCompleteProviders 同口径，但把
+// preferred（目录读取顺序）作为优先前缀：先按 preferred 的顺序返回其中仍有完整副本
+// 且存储实例可用的提供者，再把其余提供者按全局 sort_order 升序追加在后。
+//
+// 前缀与兜底都不改变权限范围：locations 必须已由调用方收口到用户允许集
+// （或走既有的显式降级分支），preferred 里不存在于 locations 的 id 会被忽略。
+func OrderedCompleteProvidersWithPreferred(locations []*entity.FileLocationORM, preferred []uint32) ([]uint32, error) {
 	completeProviders, err := GetCompleteProviders(locations)
 	if err != nil {
 		return nil, err
@@ -187,7 +197,8 @@ func OrderedCompleteProviders(locations []*entity.FileLocationORM) ([]uint32, er
 		providerID uint32
 		order      uint32
 	}
-	var sorted []providerOrder
+	sorted := make([]providerOrder, 0, len(completeProviders))
+	available := make(map[uint32]struct{}, len(completeProviders))
 	for _, pid := range completeProviders {
 		st := GetStorage(pid)
 		if st == nil {
@@ -197,6 +208,7 @@ func OrderedCompleteProviders(locations []*entity.FileLocationORM) ([]uint32, er
 		if pcfg := st.GetProviderConfig(); pcfg != nil {
 			order = pcfg.SortOrder
 		}
+		available[pid] = struct{}{}
 		sorted = append(sorted, providerOrder{providerID: pid, order: order})
 	}
 	if len(sorted) == 0 {
@@ -204,11 +216,30 @@ func OrderedCompleteProviders(locations []*entity.FileLocationORM) ([]uint32, er
 	}
 
 	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].order < sorted[j].order
+		if sorted[i].order != sorted[j].order {
+			return sorted[i].order < sorted[j].order
+		}
+		// 同优先级按 provider ID 固定顺序，避免 map 遍历顺序导致选源抖动
+		return sorted[i].providerID < sorted[j].providerID
 	})
 
 	ordered := make([]uint32, 0, len(sorted))
+	seen := make(map[uint32]struct{}, len(sorted))
+	for _, pid := range preferred {
+		if _, ok := available[pid]; !ok {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		ordered = append(ordered, pid)
+	}
 	for _, item := range sorted {
+		if _, dup := seen[item.providerID]; dup {
+			continue
+		}
+		seen[item.providerID] = struct{}{}
 		ordered = append(ordered, item.providerID)
 	}
 	return ordered, nil
@@ -217,7 +248,13 @@ func OrderedCompleteProviders(locations []*entity.FileLocationORM) ([]uint32, er
 // SelectBestSourceProvider 选择最优的源提供者（按存储提供者Order排序）
 // 返回提供者ID和对应的分片Location列表
 func SelectBestSourceProvider(locations []*entity.FileLocationORM) (uint32, []*entity.FileLocationORM, error) {
-	ordered, err := OrderedCompleteProviders(locations)
+	return SelectBestSourceProviderWithPreferred(locations, nil)
+}
+
+// SelectBestSourceProviderWithPreferred 按目录读取优先级前缀 + 全局 Order 选首个源。
+func SelectBestSourceProviderWithPreferred(locations []*entity.FileLocationORM,
+	preferred []uint32) (uint32, []*entity.FileLocationORM, error) {
+	ordered, err := OrderedCompleteProvidersWithPreferred(locations, preferred)
 	if err != nil {
 		return 0, nil, err
 	}

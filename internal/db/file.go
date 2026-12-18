@@ -73,6 +73,47 @@ func GetNearestBoundProviderIds(fileID string) ([]uint32, error) {
 	return nil, nil
 }
 
+// GetNearestReadProviderIds 沿 parent_id 祖先链向上查找最近一个「显式设置」了
+// 读取源优先级的文件夹，返回其 read_provider_ids（JSON 数组）。
+//
+// 语义与 GetNearestBoundProviderIds 一致：从 fileID 自身开始向上回溯；链上全部为
+// 空（'[]'、空串、NULL）时返回 (nil, nil)，由调用方回退到全局 sort_order；
+// JSON 解析失败属脏数据，打告警日志后按「未设置」继续向上。
+func GetNearestReadProviderIds(fileID string) ([]uint32, error) {
+	if fileID == "" || fileID == "0" {
+		return nil, nil
+	}
+
+	current := fileID
+	for depth := 0; depth < maxAncestorDepth; depth++ {
+		if current == "" || current == "0" {
+			break
+		}
+		file, err := GetFileByID(current)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				// 祖先链断在软删/不存在的节点上，视作未设置
+				return nil, nil
+			}
+			return nil, err
+		}
+		if file.ReadProviderIds != nil && *file.ReadProviderIds != "" && *file.ReadProviderIds != "[]" {
+			var ids []uint32
+			if err := json.Unmarshal([]byte(*file.ReadProviderIds), &ids); err != nil {
+				llog.L().Warnf("invalid read_provider_ids on file %s: %v", current, err)
+			} else if len(ids) > 0 {
+				return ids, nil
+			}
+		}
+		if file.ParentId == nil {
+			break
+		}
+		current = *file.ParentId
+	}
+
+	return nil, nil
+}
+
 // GetFilesByIDs 批量获取文件
 func GetFilesByIDs(ids []string) ([]*entity.FileORM, error) {
 	if len(ids) == 0 {
@@ -453,6 +494,9 @@ func UpdateDir(orm *entity.FileORM) error {
 	if orm.BoundProviderIds != nil {
 		fields = append(fields, "bound_provider_ids")
 	}
+	if orm.ReadProviderIds != nil {
+		fields = append(fields, "read_provider_ids")
+	}
 	if orm.MaxHistories != nil {
 		fields = append(fields, "max_histories")
 	}
@@ -472,6 +516,8 @@ func UpdateDir(orm *entity.FileORM) error {
 			updateMap["enable_encryption"] = *orm.EnableEncryption
 		case "bound_provider_ids":
 			updateMap["bound_provider_ids"] = *orm.BoundProviderIds
+		case "read_provider_ids":
+			updateMap["read_provider_ids"] = *orm.ReadProviderIds
 		case "max_histories":
 			// 0 是合法值（不保留历史），必须用 map 写入绕开 GORM 零值忽略
 			updateMap["max_histories"] = *orm.MaxHistories

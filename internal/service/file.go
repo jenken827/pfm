@@ -223,6 +223,12 @@ func CreateDir(ctx context.Context, req *native.CreateDirReq) (string, *models.E
 		return "", mErr
 	}
 
+	// 处理读取源顺序：显式指定或继承父目录的读取顺序，未设置则为 '[]'（全局 sort_order）
+	readProviderIds, mErr := resolveCreateDirReadProviderIds(ctx, parentID, req.ReadProviderIds)
+	if mErr != nil {
+		return "", mErr
+	}
+
 	f := &entity.FileORM{
 		Name:             req.Name,
 		ParentId:         &parentID,
@@ -231,6 +237,7 @@ func CreateDir(ctx context.Context, req *native.CreateDirReq) (string, *models.E
 		EnableEncryption: enableEncryption,
 		MaxHistories:     maxHistories,
 		BoundProviderIds: &boundProviderIds,
+		ReadProviderIds:  &readProviderIds,
 		OwnerId:          &userID,
 	}
 	e := db.CreateFile(f)
@@ -262,6 +269,31 @@ func resolveCreateDirProviderIds(ctx context.Context, parentID string, requested
 	ids, mErr := resolveProviderIdsForFolder(ctx, parentID)
 	if mErr != nil {
 		return "", mErr
+	}
+	return storage.EncodeProviderIds(ids), nil
+}
+
+// resolveCreateDirReadProviderIds 计算新建目录的读取源优先级（落库 JSON 数组字符串）：
+//   - 显式传参（非空且 ⊆ 用户分配集）→ 校验后原样保存；
+//   - 未传 → 继承父目录的读取顺序（父目录未显式设置则为 '[]'，读取时按全局 sort_order）。
+func resolveCreateDirReadProviderIds(ctx context.Context, parentID string, requested []uint32) (string, *models.Err) {
+	if len(requested) > 0 {
+		if mErr := validateProviderIdsAssigned(ctx, requested); mErr != nil {
+			return "", mErr
+		}
+		if mErr := validateProvidersUsable(ctx, requested); mErr != nil {
+			return "", mErr
+		}
+		return storage.EncodeProviderIds(storage.DedupeProviderIds(requested)), nil
+	}
+
+	ids, err := storage.ResolveReadProviderIds(getCurrentUserIDFromCtx(ctx), parentID)
+	if err != nil {
+		llog.C(ctx).Errorf("resolve read provider order for parent %s failed: %v", parentID, err)
+		return "", &models.Err{E: err, C: native.RespCode_DB_ERROR}
+	}
+	if len(ids) == 0 {
+		return "[]", nil
 	}
 	return storage.EncodeProviderIds(ids), nil
 }
@@ -336,6 +368,26 @@ func UpdateDir(ctx context.Context, req *native.UpdateDirReq) *models.Err {
 		}
 		encoded := storage.EncodeProviderIds(req.ProviderIds)
 		orm.BoundProviderIds = &encoded
+	}
+	// 读取源顺序：clear 与显式列表互斥；都不传则保持不变
+	if req.GetClearReadProviderIds() {
+		if len(req.ReadProviderIds) > 0 {
+			return &models.Err{
+				E: fmt.Errorf("clear_read_provider_ids 与 read_provider_ids 不能同时指定"),
+				C: native.RespCode_PARAMS_ERROR,
+			}
+		}
+		encoded := "[]"
+		orm.ReadProviderIds = &encoded
+	} else if len(req.ReadProviderIds) > 0 {
+		if mErr := validateProviderIdsAssigned(ctx, req.ReadProviderIds); mErr != nil {
+			return mErr
+		}
+		if mErr := validateProvidersUsable(ctx, req.ReadProviderIds); mErr != nil {
+			return mErr
+		}
+		encoded := storage.EncodeProviderIds(storage.DedupeProviderIds(req.ReadProviderIds))
+		orm.ReadProviderIds = &encoded
 	}
 	llog.C(ctx).Infof("update dir req:%+v", req)
 
