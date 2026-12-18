@@ -486,6 +486,55 @@ test('settings：目录设置显示名称与绑定存储源', async () => {
   assert.match(text, /历史版本上限/);
 });
 
+test('settings：读取顺序按 sort_order 排序且显式前缀优先', () => {
+  const providers = [
+    { id: 2, sortOrder: 20 },
+    { id: 1, sortOrder: 10 },
+    { id: 3, sortOrder: 10 },
+  ];
+  const sorted = V.settings.sortProvidersByReadOrder(providers);
+  assert.deepEqual(sorted.map((p) => p.id), [1, 3, 2]);
+  assert.deepEqual(V.settings.resolveReadOrder(sorted, '[2,2,99]'), [2, 1, 3]);
+  assert.deepEqual(V.settings.resolveReadOrder(sorted, '[]'), [1, 3, 2]);
+});
+
+test('settings：读取顺序开关与保存请求体', async () => {
+  const routes = {
+    '/api/file/detail': {
+      file: FOLDER({
+        id: 'dir-9', name: '图片', parentId: 'root-1',
+        boundProviderIds: '[1]', readProviderIds: '[1]',
+      }),
+    },
+    '/api/file/update-dir': {},
+  };
+
+  const env = install(routes);
+  const main = await renderView(env, V.settings.renderSettings, { params: { id: 'dir-9' } });
+  const rows = main.querySelectorAll('.read-order-item');
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].textContent, /#1 本地/);
+
+  env.clickButton('保存设置', main);
+  await env.settle();
+  let req = env.requests.find((r) => r.path === '/api/file/update-dir');
+  assert.ok(req, '自定义开启时应调用 update-dir');
+  assert.deepEqual(req.body.readProviderIds, [1]);
+  assert.equal(req.body.clearReadProviderIds, undefined);
+
+  const env2 = install(routes);
+  const main2 = await renderView(env2, V.settings.renderSettings, { params: { id: 'dir-9' } });
+  main2.querySelector('.read-order-toggle').click();
+  assert.equal(main2.querySelectorAll('.read-order-item').length, 0,
+    '关闭自定义后不应显示排序列表');
+  env2.clickButton('保存设置', main2);
+  await env2.settle();
+  req = env2.requests.find((r) => r.path === '/api/file/update-dir');
+  assert.ok(req, '关闭自定义时应调用 update-dir');
+  assert.equal(req.body.clearReadProviderIds, true);
+  assert.equal(req.body.readProviderIds, undefined);
+});
+
 // ---------------------------------------------------------------- detail
 
 const DETAIL = {

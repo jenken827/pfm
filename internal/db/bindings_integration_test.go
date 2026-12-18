@@ -15,8 +15,8 @@ import (
 )
 
 // TestDeleteStorageProviderCleansBindings 删除 provider 时把它的 id 从
-// user_spaces / files 的 bound_provider_ids 里一并剔除——绑定列没有外键，
-// 不清理就会留下悬空 id，管理端翻不出名字只能显示裸 id。
+// user_spaces / files 的 bound_provider_ids 与 files.read_provider_ids 里一并剔除——
+// 这些列没有外键，不清理就会留下悬空 id，展示层翻不出名字只能显示裸 id。
 func TestDeleteStorageProviderCleansBindings(t *testing.T) {
 	dbtest.Setup(t)
 
@@ -51,6 +51,7 @@ func TestDeleteStorageProviderCleansBindings(t *testing.T) {
 		Type:             utils.EnumPtr(native.FileType_FOLDER),
 		IsReady:          utils.BoolPtr(true),
 		BoundProviderIds: utils.StringPtr(boundBoth),
+		ReadProviderIds:  utils.StringPtr(boundBoth),
 	}
 	if err := db.CreateFile(root); err != nil {
 		t.Fatalf("create root dir: %v", err)
@@ -77,6 +78,7 @@ func TestDeleteStorageProviderCleansBindings(t *testing.T) {
 		Type:             utils.EnumPtr(native.FileType_FOLDER),
 		IsReady:          utils.BoolPtr(true),
 		BoundProviderIds: utils.StringPtr(onlyKept),
+		ReadProviderIds:  utils.StringPtr(onlyKept),
 	}
 	if err := db.CreateFile(other); err != nil {
 		t.Fatalf("create sub dir: %v", err)
@@ -109,6 +111,9 @@ func TestDeleteStorageProviderCleansBindings(t *testing.T) {
 	if got := *gotRoot.BoundProviderIds; got != want {
 		t.Fatalf("root dir bindings = %s, want %s", got, want)
 	}
+	if got := *gotRoot.ReadProviderIds; got != want {
+		t.Fatalf("root dir read order = %s, want %s", got, want)
+	}
 
 	// 不含被删 id 的绑定必须原样保留（不做无意义重写）
 	gotOther, err := db.GetFileByID(otherID)
@@ -117,5 +122,8 @@ func TestDeleteStorageProviderCleansBindings(t *testing.T) {
 	}
 	if got := *gotOther.BoundProviderIds; got != onlyKept {
 		t.Fatalf("untouched dir bindings = %s, want %s", got, onlyKept)
+	}
+	if got := *gotOther.ReadProviderIds; got != onlyKept {
+		t.Fatalf("untouched dir read order = %s, want %s", got, onlyKept)
 	}
 }

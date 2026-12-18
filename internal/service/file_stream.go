@@ -38,6 +38,12 @@ type FileStreamResult struct {
 	PreDownloadData map[string]any // 预下载状态数据
 }
 
+// streamSourceCandidate 一个可尝试的读取源（provider + 该 provider 上的完整分片）
+type streamSourceCandidate struct {
+	providerID uint32
+	locations  []*entity.FileLocationORM
+}
+
 // GetFileStream 获取文件流（用户场景：内部强制归属校验）
 //
 // 仅文件所有者可取流。分享场景请用 GetFileStreamForShare（访问者不是 owner）。
@@ -80,8 +86,10 @@ func getFileStream(ctx context.Context, fileID string, providerID *uint32) (*Fil
 	}
 
 	// 3. 选择源提供者（只在自己的可用范围内选；显式 provider_id 越权直接拒绝）
+	// 文件夹可配置读取源顺序；未配置时沿用全局 sort_order，读取失败自动尝试下一个候选。
 	scope := scopeForFile(ctx, strPtrVal(file.OwnerId))
-	sourceProviderID, sourceLocations, err := selectStreamSource(ctx, scope, locations, providerID)
+	preferred := fileReadProviderIDs(ctx, file)
+	candidates, err := selectStreamSources(ctx, scope, locations, providerID, preferred)
 	if err != nil {
 		if providerID != nil {
 			return nil, err
@@ -100,51 +108,155 @@ func getFileStream(ctx context.Context, fileID string, providerID *uint32) (*Fil
 		if err != nil {
 			return nil, fmt.Errorf("file location not found: %w", err)
 		}
-		sourceProviderID, sourceLocations, err = selectStreamSource(ctx, scope, locations, nil)
+		candidates, err = selectStreamSources(ctx, scope, locations, nil, preferred)
 		if err != nil {
 			return nil, fmt.Errorf("no available provider: %w", err)
 		}
 	}
 
-	return openStreamFromProvider(ctx, file, fileID, sourceProviderID, sourceLocations)
+	return openStreamFromCandidates(ctx, file, fileID, candidates)
 }
 
-// selectStreamSource 在允许集内选源。
+// fileReadProviderIDs 取文件所在目录配置的读取源优先顺序（失败/未配置返回 nil，走全局顺序）。
+func fileReadProviderIDs(ctx context.Context, file *entity.FileORM) []uint32 {
+	if file == nil || file.OwnerId == nil || *file.OwnerId == "" {
+		return nil
+	}
+	ids, err := storage.ResolveReadProviderIds(*file.OwnerId, strPtrVal(file.ParentId))
+	if err != nil {
+		llog.C(ctx).Warnf("resolve read provider order failed for file %s: %v", strPtrVal(file.Id), err)
+		return nil
+	}
+	return ids
+}
+
+// selectStreamSources 在允许集内选出按优先级排列的源候选列表。
 //
-// 显式 provider_id 必须落在允许集内，否则直接拒绝：这是「别人的提供者被当成自己的
-// 下载源」最直接的入口，一次点击就把流量 / 配额记到对方账上。
+// 显式 provider_id 必须落在允许集内且只返回单一候选（不切换，保证显式选源语义）：
+// 这是「别人的提供者被当成自己的下载源」最直接的入口，一次点击就把流量 / 配额
+// 记到对方账上。
 //
-// 自动选源先在允许集内挑；一份完整副本都没有时才回退到全部位置行（历史数据、
-// 管理员回收过分配等降级场景），并记 WARN —— 回退意味着这次读会打到别人的提供者上。
-func selectStreamSource(ctx context.Context, scope providerScope,
-	locations []*entity.FileLocationORM, requested *uint32) (uint32, []*entity.FileLocationORM, error) {
+// 自动选源先在允许集内按「目录读取顺序前缀 + 全局 sort_order」排候选；允许集内
+// 一份完整副本都没有时才回退到全部位置行（历史数据、管理员回收过分配等降级场景），
+// 并记 WARN —— 回退意味着这次读可能打到别人的提供者上。读取失败时只在**本次
+// 选出的候选内**切换，绝不因为失败再跨出允许集。
+func selectStreamSources(ctx context.Context, scope providerScope,
+	locations []*entity.FileLocationORM, requested *uint32,
+	preferred []uint32) ([]streamSourceCandidate, error) {
 	if requested != nil {
 		if !scope.contains(*requested) {
-			return 0, nil, fmt.Errorf("permission denied: 存储提供者 %d 不在你的可用范围内", *requested)
+			return nil, fmt.Errorf("permission denied: 存储提供者 %d 不在你的可用范围内", *requested)
 		}
 		locs, err := storage.GetCompleteProviderLocations(locations, *requested)
 		if err != nil {
-			return 0, nil, fmt.Errorf("provider %d location not found: %w", *requested, err)
+			return nil, fmt.Errorf("provider %d location not found: %w", *requested, err)
 		}
-		return *requested, locs, nil
+		return []streamSourceCandidate{{providerID: *requested, locations: locs}}, nil
 	}
 
 	visible := scope.narrow(ctx, locations, "stream source")
-	providerID, locs, err := storage.SelectBestSourceProvider(visible)
+	candidates, err := orderedSourceCandidates(visible, preferred)
 	if err == nil {
-		return providerID, locs, nil
+		return candidates, nil
 	}
 	// 允许集未知 / 什么都没被裁掉：直接用原始错误，不做"跨用户回退"
 	if !scope.ok || len(visible) == len(locations) {
-		return 0, nil, err
+		return nil, err
 	}
 	llog.C(ctx).Warnf("no complete copy in allowed providers (hidden=%d), falling back to all locations",
 		len(locations)-len(visible))
-	providerID, locs, fallbackErr := storage.SelectBestSourceProvider(locations)
+	fallback, fallbackErr := orderedSourceCandidates(locations, preferred)
 	if fallbackErr != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return providerID, locs, nil
+	return fallback, nil
+}
+
+// orderedSourceCandidates 按目录读取优先级前缀 + 全局 sort_order 生成候选列表。
+func orderedSourceCandidates(locations []*entity.FileLocationORM,
+	preferred []uint32) ([]streamSourceCandidate, error) {
+	ordered, err := storage.OrderedCompleteProvidersWithPreferred(locations, preferred)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]streamSourceCandidate, 0, len(ordered))
+	for _, providerID := range ordered {
+		locs, err := storage.GetCompleteProviderLocations(locations, providerID)
+		if err != nil {
+			continue
+		}
+		candidates = append(candidates, streamSourceCandidate{providerID: providerID, locations: locs})
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no available provider")
+	}
+	return candidates, nil
+}
+
+// openStreamFromCandidates 按顺序尝试候选源，某个 provider 打开失败时自动切换下一个。
+func openStreamFromCandidates(ctx context.Context, file *entity.FileORM, fileID string,
+	candidates []streamSourceCandidate) (*FileStreamResult, error) {
+	if len(candidates) == 1 {
+		c := candidates[0]
+		return openStreamFromProvider(ctx, file, fileID, c.providerID, c.locations)
+	}
+
+	var lastErr error
+	for i, c := range candidates {
+		result, err := openStreamFromProvider(ctx, file, fileID, c.providerID, c.locations)
+		if err == nil {
+			if i > 0 {
+				llog.C(ctx).Infof("stream file fallback succeeded: %s, provider: %d, failed_attempts: %d",
+					strValueOrEmpty(file.Name), c.providerID, i)
+			}
+			return result, nil
+		}
+		lastErr = err
+		if i+1 < len(candidates) {
+			llog.C(ctx).Warnf("stream provider %d failed (%d/%d), trying next source: %v",
+				c.providerID, i+1, len(candidates), err)
+		} else {
+			llog.C(ctx).Errorf("stream provider %d failed (%d/%d), no more sources: %v",
+				c.providerID, i+1, len(candidates), err)
+		}
+	}
+	return nil, fmt.Errorf("all %d source providers failed: %w", len(candidates), lastErr)
+}
+
+// openReaderFromCandidates 供历史版本 / 缩略图复用：按候选顺序打开并与加密配置解密。
+func openReaderFromCandidates(ctx context.Context, candidates []streamSourceCandidate,
+	scene string) (types.ReadSeekCloser, error) {
+	var lastErr error
+	for i, c := range candidates {
+		sourceStorage := storage.GetStorage(c.providerID)
+		if sourceStorage == nil {
+			lastErr = fmt.Errorf("storage not found for provider %d", c.providerID)
+		} else {
+			encryptor, err := createEncryptorIfNeeded(sourceStorage, c.locations)
+			if err != nil {
+				lastErr = fmt.Errorf("create encryptor failed: %w", err)
+			} else {
+				reader, err := sourceStorage.Open(ctx, ormconv.FileRefsFromLocations(c.locations),
+					types.OpenOptions{Encryptor: encryptor})
+				if err == nil {
+					if i > 0 {
+						llog.C(ctx).Infof("%s fallback succeeded on provider %d after %d failed attempts",
+							scene, c.providerID, i)
+					}
+					return reader, nil
+				}
+				lastErr = fmt.Errorf("open file failed: %w", err)
+			}
+		}
+		if i+1 < len(candidates) {
+			llog.C(ctx).Warnf("%s provider %d failed (%d/%d), trying next source: %v",
+				scene, c.providerID, i+1, len(candidates), lastErr)
+		} else {
+			llog.C(ctx).Errorf("%s provider %d failed (%d/%d), no more sources: %v",
+				scene, c.providerID, i+1, len(candidates), lastErr)
+		}
+	}
+	return nil, fmt.Errorf("all %d %s providers failed: %w", len(candidates), scene, lastErr)
 }
 
 // openStreamFromProvider 打开选定提供者上的文件（含预下载判定与解密）
@@ -314,9 +426,11 @@ func GetFileHistoryStream(ctx context.Context, historyID uint64, isPreview bool,
 	var ownerID string
 	var fileName string
 	var mimeType string
+	var hostFile *entity.FileORM
 	if history.FileId != nil {
 		file, err := db.GetFileByID(*history.FileId)
 		if err == nil {
+			hostFile = file
 			ownerID = strPtrVal(file.OwnerId)
 			if file.Name != nil {
 				fileName = *file.Name
@@ -345,28 +459,18 @@ func GetFileHistoryStream(ctx context.Context, historyID uint64, isPreview bool,
 		return nil, fmt.Errorf("no file location found")
 	}
 
-	// 4. 选择源提供者（历史版本与当前版本共用同一批位置行，选源同样要按允许集收口）
-	sourceProviderID, sourceLocations, err := selectStreamSource(ctx, scopeForFile(ctx, ownerID), locations, nil)
+	// 4. 选择源候选（历史版本与当前版本共用目录读取顺序，且同样按允许集收口）
+	scope := scopeForFile(ctx, ownerID)
+	preferred := fileReadProviderIDs(ctx, hostFile)
+	candidates, err := selectStreamSources(ctx, scope, locations, nil, preferred)
 	if err != nil {
 		return nil, fmt.Errorf("no available provider: %w", err)
 	}
 
-	// 5. 获取存储实例
-	sourceStorage := storage.GetStorage(sourceProviderID)
-	if sourceStorage == nil {
-		return nil, fmt.Errorf("storage not found")
-	}
-
-	// 6. 处理加密
-	encryptor, err := createEncryptorIfNeeded(sourceStorage, sourceLocations)
+	// 5-7. 按顺序尝试候选源（失败自动切换），处理加密并打开
+	reader, err := openReaderFromCandidates(ctx, candidates, "history stream")
 	if err != nil {
-		return nil, fmt.Errorf("create encryptor failed: %w", err)
-	}
-
-	// 7. 打开文件
-	reader, err := sourceStorage.Open(ctx, ormconv.FileRefsFromLocations(sourceLocations), types.OpenOptions{Encryptor: encryptor})
-	if err != nil {
-		return nil, fmt.Errorf("open file failed: %w", err)
+		return nil, err
 	}
 
 	// 8. 准备响应数据
@@ -430,25 +534,22 @@ func RegenerateThumbnail(ctx context.Context, file *entity.FileORM) {
 		return
 	}
 
-	// 2. 选择一个可用的存储提供者（与取流同一口径：优先文件所有者自己的盘）
-	sourceProviderID, sourceLocations, err := selectStreamSource(ctx, scopeForFile(ctx, strPtrVal(file.OwnerId)), locations, nil)
+	// 2. 选择源候选（与取流同一口径：目录读取顺序 + 允许集收口）
+	scope := scopeForFile(ctx, strPtrVal(file.OwnerId))
+	preferred := fileReadProviderIDs(ctx, file)
+	candidates, err := selectStreamSources(ctx, scope, locations, nil, preferred)
 	if err != nil {
 		llog.C(ctx).Warnf("select source provider failed for thumbnail: %v", err)
 		return
 	}
 
-	// 3. 获取存储实例
-	sourceStorage := storage.GetStorage(sourceProviderID)
-	if sourceStorage == nil {
-		return
-	}
-
-	// 4. 创建加密器（如果需要）
-	encryptor, err := createEncryptorIfNeeded(sourceStorage, sourceLocations)
+	// 3-6. 按顺序尝试候选源打开（失败自动切换）
+	reader, err := openReaderFromCandidates(ctx, candidates, "thumbnail")
 	if err != nil {
-		llog.C(ctx).Warnf("create encryptor for thumbnail failed: %v", err)
+		llog.C(ctx).Warnf("open file for thumbnail failed on all sources: %v", err)
 		return
 	}
+	defer reader.Close()
 
 	// 5. 下载文件到临时目录
 	tempFile, err := os.CreateTemp("", "thumbnail-*")
@@ -458,14 +559,6 @@ func RegenerateThumbnail(ctx context.Context, file *entity.FileORM) {
 	}
 	defer os.Remove(tempFile.Name())
 	defer tempFile.Close()
-
-	// 6. 打开文件
-	reader, err := sourceStorage.Open(ctx, ormconv.FileRefsFromLocations(sourceLocations), types.OpenOptions{Encryptor: encryptor})
-	if err != nil {
-		llog.C(ctx).Warnf("open file for thumbnail failed: %v", err)
-		return
-	}
-	defer reader.Close()
 
 	// 7. 复制到临时文件
 	if _, err := io.Copy(tempFile, reader); err != nil {
