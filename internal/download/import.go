@@ -27,6 +27,7 @@ import (
 	"github.com/jenken827/pfm/internal/db"
 	"github.com/jenken827/pfm/internal/downloader"
 	"github.com/jenken827/pfm/internal/fileutil"
+	"github.com/jenken827/pfm/internal/quota"
 	"github.com/jenken827/pfm/internal/storage"
 	"github.com/jenken827/pfm/pkg/llog"
 	"github.com/jenken827/pfm/utils"
@@ -246,9 +247,6 @@ func createFileAndDispatch(ownerID, parentID, fileName, hash string, fileSize ui
 		return fmt.Errorf("解析目标目录存储提供者失败: %v", pErr)
 	}
 
-	// 位置行不变式：落库前先预建位置行（见 storage.PreallocateFileLocations）
-	storage.PreallocateFileLocations(context.Background(), hash, providerIds)
-
 	fileType, mime := fileutil.GetFileType(stagingPath, fileName)
 	isReady := false
 	newFile := &entity.FileORM{
@@ -261,8 +259,16 @@ func createFileAndDispatch(ownerID, parentID, fileName, hash string, fileSize ui
 		IsReady:  &isReady,
 		OwnerId:  &ownerID,
 	}
-	if err := db.CreateFile(newFile); err != nil {
+	// 配额检查与文件记录创建串行化；位置行不变式在回调内先于建记录预建
+	// （见 storage.PreallocateFileLocations）。
+	if err := quota.CheckWrite(ownerID, fileSize, 0, func() error {
+		storage.PreallocateFileLocations(context.Background(), hash, providerIds)
+		return db.CreateFile(newFile)
+	}); err != nil {
 		_ = os.Remove(stagingPath)
+		if quota.IsExceeded(err) {
+			return err
+		}
 		return fmt.Errorf("创建文件记录失败: %w", err)
 	}
 	llog.L().Infof("offline download file record created, id: %s, name: %s", *newFile.Id, fileName)

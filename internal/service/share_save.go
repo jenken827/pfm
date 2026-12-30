@@ -11,6 +11,7 @@ import (
 	"github.com/jenken827/pfm-proto/proto/gen/native"
 	"github.com/jenken827/pfm/internal/db"
 	"github.com/jenken827/pfm/internal/models"
+	"github.com/jenken827/pfm/internal/quota"
 	"github.com/jenken827/pfm/internal/storage"
 	"github.com/jenken827/pfm/pkg/llog"
 	"github.com/jenken827/pfm/utils"
@@ -201,7 +202,9 @@ func saveSingleFile(source *entity.FileORM, parentID, name, ownerID string) erro
 		IsReady:  boolPtr(true),
 	}
 	// 容量统计：分享保存新增文件影响用户占用
-	if err := db.CreateFile(newFile); err != nil {
+	if err := quota.CheckWrite(ownerID, utils.DerefUint64(source.Size), 0, func() error {
+		return db.CreateFile(newFile)
+	}); err != nil {
 		return err
 	}
 	MarkFileCapacityChanged(ownerID)
@@ -348,10 +351,11 @@ func AssignRootDir(ctx context.Context, req *native.AssignRootDirReq) (*native.A
 	if mErr := RequireAdmin(ctx); mErr != nil {
 		return nil, mErr
 	}
+	return assignRootDir(ctx, req.GetUserId(), req.GetProviderIds())
+}
 
-	targetUserID := req.GetUserId()
-	providerIds := req.GetProviderIds()
-
+// assignRootDir 不加管理员校验的内部实现：管理员分配与 OIDC 首次登录的默认提供者引导共用。
+func assignRootDir(ctx context.Context, targetUserID string, providerIds []uint32) (*native.AssignRootDirResp, *models.Err) {
 	if len(providerIds) == 0 {
 		return nil, &models.Err{
 			E: fmt.Errorf("至少需要指定一个存储提供者"),

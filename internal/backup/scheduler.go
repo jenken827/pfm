@@ -15,6 +15,7 @@ import (
 	"github.com/jenken827/pfm-proto/proto/gen/native"
 	"github.com/jenken827/pfm/internal/db"
 	"github.com/jenken827/pfm/internal/fileutil"
+	"github.com/jenken827/pfm/internal/quota"
 	"github.com/jenken827/pfm/internal/storage"
 	"github.com/jenken827/pfm/pkg/llog"
 	"github.com/jenken827/pfm/utils"
@@ -346,12 +347,18 @@ func (s *BackupScheduler) registerFile(item *BackupRegisterItem) {
 	}
 
 	// 4. 创建或更新 File 记录
+	ownerID := derefStr(task.OwnerId)
 	if existingFile != nil {
 		oldFile := *existingFile
 		existingFile.Hash = &hash
 		existingFile.Size = &candidate.FileSize
 		existingFile.IsReady = utils.BoolPtr(false) // 上传完成前标记为未就绪
-		db.UpdateFileWithHistory(ctx, existingFile, &oldFile)
+		if err := quota.CheckWrite(ownerID, candidate.FileSize, utils.DerefUint64(oldFile.Size), func() error {
+			return db.UpdateFileWithHistory(ctx, existingFile, &oldFile)
+		}); err != nil {
+			llog.L().Errorf("update file failed: %s, err: %v", candidate.RelativePath, err)
+			return
+		}
 		fileID = *existingFile.Id
 	} else {
 		fileType, mime := fileutil.GetFileType(candidate.AbsPath, filepath.Base(candidate.RelativePath))
@@ -363,9 +370,11 @@ func (s *BackupScheduler) registerFile(item *BackupRegisterItem) {
 			Type:     utils.Int32Ptr(fileType),
 			Mime:     &mime,
 			IsReady:  utils.BoolPtr(false), // 上传完成前标记为未就绪
-			OwnerId:  utils.StringPtr(derefStr(task.OwnerId)),
+			OwnerId:  utils.StringPtr(ownerID),
 		}
-		if err := db.CreateFile(newFile); err != nil {
+		if err := quota.CheckWrite(ownerID, candidate.FileSize, 0, func() error {
+			return db.CreateFile(newFile)
+		}); err != nil {
 			llog.L().Errorf("create file failed: %s, err: %v", candidate.RelativePath, err)
 			return
 		}

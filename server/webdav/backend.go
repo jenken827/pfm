@@ -98,6 +98,8 @@ func httpError(err error, overrides map[ErrorKind]int) error {
 			code = http.StatusNotFound
 		case KindInvalid, KindNotDir, KindIsDir, KindExists:
 			code = http.StatusMethodNotAllowed
+		case KindQuota:
+			code = http.StatusInsufficientStorage
 		default:
 			code = http.StatusInternalServerError
 		}

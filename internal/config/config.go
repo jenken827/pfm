@@ -93,6 +93,11 @@ func defaultConfig() *models.Config {
 			Local: models.LocalAuthConfig{
 				TokenTTLHours: 720,
 			},
+			OIDC: models.OIDCConfig{
+				Scopes:                 []string{"openid", "profile", "email"},
+				AutoCreateUsers:        boolPtr(true),
+				LinkExistingByUsername: boolPtr(true),
+			},
 		},
 
 		// 每 IP 限频默认值：宁可放宽，也不能让正常的网格缩略图 / 阅读器 Range 请求吃 429。
@@ -135,3 +140,5 @@ func defaultConfig() *models.Config {
 	}
 
 }
+
+func boolPtr(v bool) *bool { return &v }

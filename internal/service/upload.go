@@ -328,10 +328,18 @@ func handleInstantUpload(
 			Size: fileSize,
 		}
 		myVersion := getUploadVersion(ctx)
-		taken, updateErr := db.UpdateFileWithHistoryCAS(ctx, f, sameNameFile, myVersion)
-		if updateErr != nil {
-			llog.C(ctx).Errorf("update file with history failed: %v", updateErr)
-			return true, nil, &models.Err{E: updateErr, C: native.RespCode_DB_ERROR}
+		ownerID := strPtrVal(sameNameFile.OwnerId)
+		if ownerID == "" {
+			ownerID = getCurrentUserIDFromCtx(ctx)
+		}
+		taken := false
+		if qErr := writeFileWithQuota(ownerID, utils.DerefUint64(fileSize), utils.DerefUint64(sameNameFile.Size), func() error {
+			var updateErr error
+			taken, updateErr = db.UpdateFileWithHistoryCAS(ctx, f, sameNameFile, myVersion)
+			return updateErr
+		}); qErr != nil {
+			llog.C(ctx).Errorf("update file with history failed: %v", qErr.E)
+			return true, nil, qErr
 		}
 		if !taken {
 			// 版本落后：有更新的上传已接管该文件。重新读取当前记录返回
@@ -428,9 +436,11 @@ func handleInstantUpload(
 	}
 	ownerID := getCurrentUserIDFromCtx(ctx)
 	newFileRecord.OwnerId = &ownerID
-	if createErr := db.CreateFile(newFileRecord); createErr != nil {
-		llog.C(ctx).Errorf("create file record failed: %v", createErr)
-		return true, nil, &models.Err{E: createErr, C: native.RespCode_DB_ERROR}
+	if qErr := writeFileWithQuota(ownerID, utils.DerefUint64(newFileRecord.Size), 0, func() error {
+		return db.CreateFile(newFileRecord)
+	}); qErr != nil {
+		llog.C(ctx).Errorf("create file record failed: %v", qErr.E)
+		return true, nil, qErr
 	}
 	// 容量统计：秒传新增文件影响用户占用
 	if newFileRecord.Id != nil {
@@ -466,24 +476,26 @@ func handleOverwriteFile(
 ) (*entity.FileORM, *models.Err) {
 	myVersion := getUploadVersion(ctx)
 
-	storage.PreallocateFileLocations(ctx, strPtrVal(fileRecord.Hash), providerIDs)
+	ownerID := strPtrVal(fileRecord.OwnerId)
+	if ownerID == "" {
+		ownerID = getCurrentUserIDFromCtx(ctx)
+	}
 
 	// 容量统计标记（新建/覆盖都改变用户占用）
 	markUploadedFile := func() {
-		owner := strPtrVal(fileRecord.OwnerId)
-		if owner == "" {
-			owner = getCurrentUserIDFromCtx(ctx)
-		}
-		MarkFileCapacityChanged(owner)
+		MarkFileCapacityChanged(ownerID)
 	}
 
 	if overwriteID == "" {
 		// 新上传：创建新的文件记录（记录当前版本号）
 		fileRecord.Version = &myVersion
-		if err := db.CreateFile(fileRecord); err != nil {
+		if qErr := writeFileWithQuota(ownerID, utils.DerefUint64(fileRecord.Size), 0, func() error {
+			storage.PreallocateFileLocations(ctx, strPtrVal(fileRecord.Hash), providerIDs)
+			return db.CreateFile(fileRecord)
+		}); qErr != nil {
 			cleanupUploadTempIfOrphan(cleanupPath, strPtrVal(fileRecord.Hash))
-			llog.C(ctx).Errorf("create file record failed: %v", err)
-			return nil, &models.Err{E: err, C: native.RespCode_INTERNAL_ERROR}
+			llog.C(ctx).Errorf("create file record failed: %v", qErr.E)
+			return nil, qErr
 		}
 		llog.C(ctx).Infof("new file created, id: %s, hash: %s, version: %d", *fileRecord.Id, *fileRecord.Hash, myVersion)
 		markUploadedFile()
@@ -514,11 +526,16 @@ func handleOverwriteFile(
 		// 无论 max_histories 是否 0 都先写历史：覆盖瞬间旧 hash 需要被
 		// file_histories 引用（其分发可能仍在途），物理位置是否回收由
 		// cleanupOldHistories 按 max_histories 裁剪后做引用检查决定。
-		taken, uErr := db.UpdateFileWithHistoryCAS(ctx, fileRecord, oldFile, myVersion)
-		if uErr != nil {
+		taken := false
+		if qErr := writeFileWithQuota(ownerID, utils.DerefUint64(fileRecord.Size), utils.DerefUint64(oldFile.Size), func() error {
+			storage.PreallocateFileLocations(ctx, strPtrVal(fileRecord.Hash), providerIDs)
+			var uErr error
+			taken, uErr = db.UpdateFileWithHistoryCAS(ctx, fileRecord, oldFile, myVersion)
+			return uErr
+		}); qErr != nil {
 			cleanupUploadTempIfOrphan(cleanupPath, strPtrVal(fileRecord.Hash))
-			llog.C(ctx).Errorf("update file with history failed: %v", uErr)
-			return nil, &models.Err{E: uErr, C: native.RespCode_DB_ERROR}
+			llog.C(ctx).Errorf("update file with history failed: %v", qErr.E)
+			return nil, qErr
 		}
 		if !taken {
 			// 版本落后：有更新的上传已接管该文件（并发 PUT）。
@@ -544,10 +561,13 @@ func handleOverwriteFile(
 
 	// 旧文件不存在（可能被删除了），创建新记录
 	fileRecord.Version = &myVersion
-	if err := db.CreateFile(fileRecord); err != nil {
+	if qErr := writeFileWithQuota(ownerID, utils.DerefUint64(fileRecord.Size), 0, func() error {
+		storage.PreallocateFileLocations(ctx, strPtrVal(fileRecord.Hash), providerIDs)
+		return db.CreateFile(fileRecord)
+	}); qErr != nil {
 		cleanupUploadTempIfOrphan(cleanupPath, strPtrVal(fileRecord.Hash))
-		llog.C(ctx).Errorf("create file record failed: %v", err)
-		return nil, &models.Err{E: err, C: native.RespCode_INTERNAL_ERROR}
+		llog.C(ctx).Errorf("create file record failed: %v", qErr.E)
+		return nil, qErr
 	}
 	llog.C(ctx).Warnf("overwrite file not found, created new record, id: %s, version: %d", *fileRecord.Id, myVersion)
 	markUploadedFile()
@@ -660,7 +680,7 @@ func InitUpload(ctx context.Context, req *native.InitUploadReq) (*native.InitUpl
 						return nil, &models.Err{E: err, C: native.RespCode_INTERNAL_ERROR}
 					}
 				}
-				return resumeExistingUpload(record, chunks, blake3Hash)
+				return resumeExistingUpload(ctx, record, chunks, blake3Hash)
 			} else {
 				// hash 不相等，创建新的上传记录
 				llog.C(ctx).Infof("hash mismatch for upload record %d, creating new upload", *record.Id)
@@ -677,7 +697,7 @@ func InitUpload(ctx context.Context, req *native.InitUploadReq) (*native.InitUpl
 
 	// 如果存在未完成的上传任务，返回续传信息
 	if record != nil {
-		return resumeExistingUpload(record, chunks, blake3Hash)
+		return resumeExistingUpload(ctx, record, chunks, blake3Hash)
 	}
 
 	// 验证父文件夹
@@ -721,12 +741,21 @@ func InitUpload(ctx context.Context, req *native.InitUploadReq) (*native.InitUpl
 }
 
 // resumeExistingUpload 处理断点续传
-func resumeExistingUpload(record *entity.UploadRecordORM, chunks []*entity.UploadChunkRecordORM, blake3Hash string) (*native.InitUploadRespData, *models.Err) {
+func resumeExistingUpload(ctx context.Context, record *entity.UploadRecordORM, chunks []*entity.UploadChunkRecordORM, blake3Hash string) (*native.InitUploadRespData, *models.Err) {
 	// 根据 task_type 区分任务类型
 	if record.TaskType != nil && *record.TaskType == int32(native.UploadTaskType_SYNC) {
 		llog.L().Infof("found sync task for hash: %s, file already exists", blake3Hash)
 		exists := true
 		return &native.InitUploadRespData{Exists: &exists}, nil
+	}
+
+	// 普通上传任务：续传前按当前配额重新预检查（最终落库时还会再校验一次）
+	ownerID := strPtrVal(record.OwnerId)
+	if ownerID == "" {
+		ownerID = getCurrentUserIDFromCtx(ctx)
+	}
+	if mErr := checkQuotaForOverwriteFile(ownerID, utils.DerefUint64(record.FileSize), strPtrVal(record.OverwriteId)); mErr != nil {
+		return nil, mErr
 	}
 
 	// 普通上传任务：返回 upload_id 和已上传分片（位图）
@@ -753,6 +782,15 @@ func resumeExistingUpload(record *entity.UploadRecordORM, chunks []*entity.Uploa
 func createNewUploadTask(ctx context.Context, req *native.InitUploadReq, blake3Hash string, providerIds []uint32, sameNameFile *entity.FileORM) (*native.InitUploadRespData, *models.Err) {
 	overwriteID, mErr := checkSameNameFile(sameNameFile, *req.Name, req.GetOverwrite())
 	if mErr != nil {
+		return nil, mErr
+	}
+
+	// 上传开始前先预检查配额（最终落库时还会在写入回调内再校验一次）
+	oldSize := uint64(0)
+	if sameNameFile != nil {
+		oldSize = utils.DerefUint64(sameNameFile.Size)
+	}
+	if mErr := checkQuotaForUpload(getCurrentUserIDFromCtx(ctx), *req.Size, oldSize); mErr != nil {
 		return nil, mErr
 	}
 
@@ -1008,6 +1046,17 @@ func processCompleteUpload(ctx context.Context, uploadRecord *entity.UploadRecor
 	// 注意：合并输出也必须按 owner 隔离。若写内容寻址层 TempDir/<hash>/<name>，
 	// 同一 hash 的两个用户并发上传时两次 os.Create + 写入会交错，产出损坏文件。
 	ownerID := strPtrVal(uploadRecord.OwnerId)
+	if ownerID == "" {
+		if parent, pErr := db.GetFileByID(strPtrVal(uploadRecord.ParentId)); pErr == nil && parent != nil && parent.OwnerId != nil {
+			ownerID = *parent.OwnerId
+		}
+	}
+	// 合并前先预检查配额（落库时 handleOverwriteFile 会在配额锁内再次校验）
+	if mErr := checkQuotaForOverwriteFile(ownerID, utils.DerefUint64(uploadRecord.FileSize), strPtrVal(uploadRecord.OverwriteId)); mErr != nil {
+		markUploadFailedSync(uploadRecord, fmt.Sprintf("quota check failed: %v", mErr.E))
+		cleanupChunks(uploadRecord)
+		return
+	}
 	mergeDir := utils.GetChunkTempDir(*uploadRecord.FileHash, ownerID)
 	if mkErr := os.MkdirAll(mergeDir, 0755); mkErr != nil {
 		markUploadFailedSync(uploadRecord, fmt.Sprintf("create merge dir failed: %v", mkErr))
@@ -1296,6 +1345,15 @@ func UploadSmall(ctx context.Context, req *native.UploadSmallReq) (*native.Uploa
 		return nil, mErr
 	}
 
+	// 写入临时文件前先预检查配额（最终落库时还会在写入回调内再校验一次）
+	oldSize := uint64(0)
+	if sameNameFile != nil {
+		oldSize = utils.DerefUint64(sameNameFile.Size)
+	}
+	if mErr := checkQuotaForUpload(userID, *req.Size, oldSize); mErr != nil {
+		return nil, mErr
+	}
+
 	// 创建临时文件
 	tempPath, mErr := writeSmallFileTemp(blake3Hash, *req.Name, req.Content)
 	if mErr != nil {
@@ -1393,6 +1451,16 @@ func UploadWebdavFromTemp(ctx context.Context, req *native.UploadSmallReq, tempP
 	// 同名文件覆盖判定（内容不在存储时这里拿到 overwriteID，走完整上传）
 	overwriteID, mErr := checkSameNameFile(sameNameFile, *req.Name, req.GetOverwrite())
 	if mErr != nil {
+		removeWebdavTemp(tempPath)
+		return nil, mErr
+	}
+
+	// 落库前先预检查配额（handleOverwriteFile 写入时还会在配额锁内再校验一次）
+	oldSize := uint64(0)
+	if sameNameFile != nil {
+		oldSize = utils.DerefUint64(sameNameFile.Size)
+	}
+	if mErr := checkQuotaForUpload(userID, *req.Size, oldSize); mErr != nil {
 		removeWebdavTemp(tempPath)
 		return nil, mErr
 	}

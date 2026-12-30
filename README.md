@@ -1,11 +1,19 @@
+[English](README.en.md) | 简体中文
+
 # PFM
 
 **PFM（Personal File Manager）的服务端**：单个自包含的 Go 二进制，纯 REST/JSON，负责虚拟目录、
 存储调度、账号与权限。前端在独立仓库 [pfm-frontend](https://github.com/jenken827/pfm-frontend)
-（Flutter 客户端「云坞」，Android / iOS / Windows / macOS / Linux）。
+（Flutter 客户端「云坞」，Android / iOS / HarmonyOS NEXT（OHOS）/ Windows / macOS / Linux）。
 
 浏览器端不用装客户端：服务端内置一套 Web UI（原生 HTML/CSS/JS，`//go:embed` 进二进制，
 无构建步骤），与后端同一次发布。
+
+## 定位：个人文件管理应用
+
+PFM 不是简单的网盘聚合软件，而是一个**个人文件管理应用**：目录、标签、历史版本、回收站、权限与分享都由 PFM 自己维护，网盘只是存放字节的存储介质之一。PFM 不接入网盘的生态，也不通过网盘客户端操作文件，因此在网盘客户端里做的移动、重命名、分享等动作不会反映到 PFM 的目录树中。
+
+但这并不意味着 PFM 与网盘客户端只能二选一，二者可以并存：网盘客户端可以继续用来访问和分享公共资源，PFM 则专注于管理个人的私有文件。
 
 ## 概念：存储提供者
 
@@ -32,14 +40,15 @@ PFM 的目录树与文件元数据由自己维护，提供者只负责放字节�
 - 三类插件：存储驱动 `driver`、离线下载后端 `downloader`、MCP 工具 `tool`；装卸 / 回滚不用重启服务
 - 管理员给用户分配可用提供者作为上限；用户在创建目录时从中选择，子目录继承父目录、最终取交集
 - 上传按目录绑定自动分发到目标提供者，一次上传、多副本各取所需
+- 读取源可按目录设置优先级（未设置时沿祖先链继承，最终按全局顺序），读取失败自动切换下一个候选
 
 **访问方式**
 
-- Flutter 客户端（独立仓库 `pfm-frontend`）：Android / iOS / Windows / macOS / Linux
+- Flutter 客户端（独立仓库 `pfm-frontend`）：Android / iOS / HarmonyOS NEXT（OHOS）/ Windows / macOS / Linux
 - 内置 Web UI：浏览器里管理文件、用户、存储源、分享、离线下载、MCP 令牌、WebDAV 账号
 - WebDAV：挂载成网络盘，读写走同一套虚拟目录
 - MCP 服务端：AI 客户端可列目录、读文件、取下载链接，按需开启写入
-- 应用接入：其他自研应用用 App 凭据 + `/api/app` + Go SDK 存附件，与相册备份共用同一份物理副本
+- 应用接入：其他自研应用通过 Authentik 账号授权接入，用 App 凭据 + `/api/app` + Go SDK 存附件，与相册备份共用同一份物理副本
 
 **运维**
 
@@ -48,9 +57,9 @@ PFM 的目录树与文件元数据由自己维护，提供者只负责放字节�
 - 用户空间配额、目录隔离
 - 离线下载：HTTP / 磁力 / 种子，任务状态每 5 秒对账一次
 - 服务端目录备份：定时（cron）+ Watch 增量，把宿主机目录备份进虚拟目录
-- 客户端备份：相册、通讯录、短信、通话记录、设备目录
+- 客户端备份：相册、通讯录、短信、通话记录、设备目录（HarmonyOS NEXT 首版仅支持图片相册备份）
 - 应用接入：按凭据限频 + 审计日志（审计表可定时清理）
-- 账号体系：本地账号 + HS256 JWT；WebDAV 独立账号；MCP 与应用接入各有独立令牌
+- 账号体系：Authentik / OIDC 或本地账号登录，由服务端签发 HS256 JWT；WebDAV 独立账号；MCP 与应用接入各有独立令牌
 
 ## 技术栈
 
@@ -132,7 +141,8 @@ flowchart TB
 | Node.js | 能跑 `node --test` 即可 | Web UI 测试（可选） |
 | golangci-lint | 任意较新版本 | 代码检查（可选） |
 | Flutter / Dart | Flutter 3.47+（Dart `^3.13.0`） | 只有客户端仓库 `pfm-frontend` 需要 |
-| Rust + Android NDK | 可选 | 客户端 BLAKE3 原生加速（在 `pfm-frontend` 里构建） |
+| Flutter OHOS + HarmonyOS SDK/CLT | 可选 | 仅在构建 HarmonyOS NEXT 客户端（HAP，5.x / API 17+）时需要 |
+| Rust + Android NDK / OHOS Rust target | 可选 | 客户端 BLAKE3 原生加速（Android / HarmonyOS NEXT，在 `pfm-frontend` 里构建） |
 | PostgreSQL / MySQL | 可选 | 默认 SQLite 是纯 Go 实现，无需额外安装 |
 
 宿主**不生成任何代码**：`.proto`、Go 结构、GORM 实体、Dart 包都在 `pfm-proto` 仓库生成并入库。
@@ -160,7 +170,7 @@ go work init . ../pfm-plugin-sdk ../pfm-proto
 git clone <repo> && cd pfm
 cp config.example.yaml data/config.yaml # 按需改 db / server_url / sign_token
 bash dev.sh build                       # 编译为 ./pfm
-./pfm -d ./data user add <用户名>        # 本地认证没有注册入口，用户需手动创建
+./pfm -d ./data user add <用户名>        # 本地认证没有注册入口，用户需手动创建；启用 OIDC 后可自动建号
 ./pfm server -d ./data                  # 启动服务；health 检查 /health
 ```
 
@@ -183,9 +193,11 @@ bash dev.sh get                     # 拉依赖（puro flutter pub get）
 bash dev.sh build_runner            # 路由 / 序列化代码生成
 bash dev.sh run windows             # 运行（设备名可省略，如 android / chrome）
 bash dev.sh build android           # 构建 APK，产物另存 release/
+bash dev.sh build ohos              # 构建 HarmonyOS NEXT HAP（需 OHOS 版 Flutter 与 HarmonyOS SDK）
 ```
 
-登录页填服务端地址，用上面创建的账号登录。后端这边常用任务（`build` / `run` / `test` /
+登录页填服务端地址，用上面创建的本地账号，或通过 Authentik 账号登录。HarmonyOS NEXT 的构建与签名、
+各平台差异见 `pfm-frontend` 的 README。后端这边常用任务（`build` / `run` / `test` /
 `test-web` / `lint` / `clean` / `proto` 等）都由 `bash dev.sh` 分发，`bash dev.sh help` 可看全部。
 
 构建产物是单个自包含的 Go 二进制，怎么常驻（systemd、容器、进程管理器…）由部署方决定；配置文件默认读 `<DataDir>/config.yaml`，也可用 `-c` 指定。改了 `server/webui/` 需要重新 `bash dev.sh build` 才会生效。
@@ -270,7 +282,7 @@ pfm 可以作为 MCP（Model Context Protocol）服务端，把虚拟文件树�
 
 ```bash
 bash dev.sh build
-./pfm -d data mcp token create --user alice --name laptop --read [--write] [--root <文件夹ID>] [--days 90]
+./pfm -d data mcp token create --user alice --name laptop [--read=false] [--write] [--root <文件夹ID>] [--days 90]
 ./pfm -d data mcp token list
 ./pfm -d data mcp token revoke <id>
 ./pfm -d data mcp tools          # 当前注册了哪些工具（含来源）
@@ -330,7 +342,12 @@ Web UI 也有「MCP 令牌」页（`#/mcp`）：签发 / 查看 / 撤销，创�
 
 凭据是**账户级之外**的第三类长期凭据（与 WebDAV 账号、MCP 令牌并列），刻意做小：
 
-- `pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
+- 自助授权：应用服务端先向 PFM 登记 `request_id`/`poll_secret`，用户在浏览器打开
+  `/connect/homekeeper?request_id=...`，通过 Authentik / OIDC 登录（未启用 OIDC 时回退本地账号）
+  并确认前缀目录后，PFM 以当前用户身份创建凭据；应用服务端凭 `poll_secret` 轮询，明文只在
+  10 分钟内可领取。Homekeeper 的「设置 → PFM 存储」走的就是这条路，普通用户不需要管理员代签；
+- 也可以在云坞客户端「设置 → 应用凭据」查看/撤销自己名下的凭据；
+- 命令行方式：`pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
 - `pfm app-credential list [--user <用户名>]` 列出凭据，并显示每条凭据的**根目录**（相对用户根，
   如 `/homekeeper`）；`create` 的 stderr 摘要里也会打印 root 的 file_id；
 - 令牌明文形如 `pfm_app_…`，库里只存 sha256，明文只打印一次；撤销 = 删行，立即失效；
@@ -374,16 +391,34 @@ db:
 auth:
   local:
     jwt_secret: ""                   # 留空则首次启动自动生成到 <DataDir>/jwt_secret
+    # login_enabled: false           # 不填时：启用 OIDC 默认关闭本地密码登录；显式 true 为应急开关
+  # 可选：Authentik / 通用 OIDC 登录。PFM 与 Homekeeper 使用同一个 Authentik 时，
+  # 两个应用各自建 Provider/Application，账号由 Authentik 统一。
+  oidc:
+    enabled: false
+    issuer: "https://auth.example.com/application/o/pfm/"
+    client_id: "pfm"
+    client_secret: "replace-with-oidc-client-secret"
+    redirect_url: "https://pfm.example.com/auth/oidc/callback"
+    allowed_groups: ["pfm-users"]
+    admin_groups: []                 # 这些组的成员登录后标记为 PFM 管理员
+    default_provider_ids: []         # 自动新建用户时默认分配的存储提供者；留空需管理员分配根目录
 ```
 
 存储提供者的配置不在这个文件里：新增提供者时按驱动元数据填表，存进数据库。
+
+认证说明：启用 OIDC 后，`users` 表仍保留（用于文件归属、配额、管理员标记等），首次 OIDC
+登录按 `(issuer, subject)` 关联本地用户：默认按用户名自动关联已有本地用户、否则自动建号，
+可用 `auto_create_users` / `link_existing_by_username` 关闭。
+`allowed_groups` / `admin_groups` 依赖 ID token 中的组声明，需在 Authentik 的 Provider 中
+配置对应 scope/属性映射。客户端使用 PFM 自己签发的 JWT，不直接使用 Authentik access token。
 
 ## 接口约定
 
 - **形态**：纯 REST/JSON（`net/http`）。业务接口统一 `POST /api/<域>/<动作>`（如 `POST /api/file/list`），请求体为 proto3 JSON；少数裸 HTTP 接口（`/health`、登录、文件流、公开分享、`/dav`、静态资源）用 GET。
 - **路由**：业务路由集中在 `server/route_table.go`，新增接口 = 在 `api/` 加处理器 + 这里注册一行；裸 HTTP 接口在 `server/router.go`。
 - **返回**：统一 `BaseResp`（`code` / `message` / `data`）；登录接口例外，用 HTTP 401 表达凭据错误。
-- **鉴权**：本地用户表 + HS256 JWT，请求带 `Authorization: Bearer <token>`；`/api/admin/*` 要求管理员；`/dav` 使用与登录账号解耦的 WebDAV 独立账号（HTTP Basic，须经 HTTPS 访问）；浏览器 / WebView 发起的预览与下载改用 `POST /api/file/preview-ticket` 签发的单文件票据，不要把 access token 拼进 URL。
+- **鉴权**：登录（Authentik / OIDC 或本地账号）后由 PFM 签发 HS256 JWT，请求带 `Authorization: Bearer <token>`；`/api/admin/*` 要求管理员；`/dav` 使用与登录账号解耦的 WebDAV 独立账号（HTTP Basic，须经 HTTPS 访问）；浏览器 / WebView 发起的预览与下载改用 `POST /api/file/preview-ticket` 签发的单文件票据，不要把 access token 拼进 URL。
 
 ## 许可证
 
@@ -391,4 +426,4 @@ auth:
 
 ---
 
-最后更新：2026-12-11
+最后更新：2026-12-30

@@ -68,6 +68,26 @@ auth:
     # 更换后此前签发的 JWT 全部失效，所有用户需重新登录。
     jwt_secret: "replace-with-a-stable-secret"
     token_ttl_hours: 720
+    # 本地密码登录开关；不填时：未启用 OIDC 为 true，启用 OIDC 为 false。
+    # 需要临时恢复本地面板登录时显式设为 true（Authentik 故障时的应急开关）。
+    # login_enabled: false
+  # Authentik / 通用 OIDC 登录（与 Homekeeper 使用同一套 Authentik 时，各建一个 Provider/Application）
+  oidc:
+    enabled: false
+    issuer: "https://auth.example.com/application/o/pfm/"
+    client_id: "pfm"
+    client_secret: "replace-with-oidc-client-secret"
+    redirect_url: "https://pfm.example.com/auth/oidc/callback"
+    scopes: ["openid", "profile", "email"]
+    # 非空时只允许这些组的成员登录/自动建号
+    allowed_groups: ["pfm-users"]
+    # 属于这些组的登录用户会被标记为 PFM 管理员（只升不降；仍可在后台手工维护）
+    admin_groups: []
+    auto_create_users: true
+    link_existing_by_username: true
+    # 自动创建的新用户默认分配的存储提供者 ID；留空则需管理员在后台分配根目录。
+    # 注意：PFM 的目录/文件操作都要先有 UserSpace 根目录。
+    default_provider_ids: []
 
 # 每 IP 限频（令牌桶，按客户端 IP 独立计量）。不配置即用下列默认值；
 # 任一字段 <= 0 也回落默认值。缩略图走独立配额：一个目录几百张图一次性加载

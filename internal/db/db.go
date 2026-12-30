@@ -139,6 +139,7 @@ func autoMigrate() error {
 		&entity.BackupFileRecordORM{},
 		&entity.UserSpaceORM{},
 		&entity.UserORM{},
+		&UserOIDCIdentity{},
 		&entity.WebdavAccountORM{},
 		&entity.McpTokenORM{},
 		&entity.AppCredentialORM{},
@@ -158,6 +159,9 @@ func autoMigrate() error {
 //   - upload_records：复合唯一索引 idx_ur_fh_owner (file_hash, owner_id) 由模型 tag 建，
 //     不同用户上传同一 hash 各有一行。
 func ensureSchemaIndexes() error {
+	if err := ensureOIDCIdentityUserIssuerIndex(); err != nil {
+		return err
+	}
 	return ensureFilesUniqueIndex()
 }
 
