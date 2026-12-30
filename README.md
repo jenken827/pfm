@@ -160,7 +160,7 @@ go work init . ../pfm-plugin-sdk ../pfm-proto
 git clone <repo> && cd pfm
 cp config.example.yaml data/config.yaml # 按需改 db / server_url / sign_token
 bash dev.sh build                       # 编译为 ./pfm
-./pfm -d ./data user add <用户名>        # 本地认证没有注册入口，用户需手动创建
+./pfm -d ./data user add <用户名>        # 本地认证没有注册入口，用户需手动创建；启用 OIDC 后可自动建号
 ./pfm server -d ./data                  # 启动服务；health 检查 /health
 ```
 
@@ -330,7 +330,12 @@ Web UI 也有「MCP 令牌」页（`#/mcp`）：签发 / 查看 / 撤销，创�
 
 凭据是**账户级之外**的第三类长期凭据（与 WebDAV 账号、MCP 令牌并列），刻意做小：
 
-- `pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
+- 自助授权：应用服务端先向 PFM 登记 `request_id`/`poll_secret`，用户在浏览器打开
+  `/connect/homekeeper?request_id=...`，用 PFM 账号登录并确认前缀目录后，PFM 以当前用户
+  身份创建凭据；应用服务端凭 `poll_secret` 轮询，明文只在 10 分钟内可领取。Homekeeper 的
+  「设置 → PFM 存储」走的就是这条路，普通用户不需要管理员代签；
+- 也可以在 PFM「设置 → 应用凭据」查看/撤销自己名下的凭据；
+- 命令行方式：`pfm app-credential create --user <用户名> --client homekeeper --root <目录ID> --scopes read,write,delete,ticket`；
 - `pfm app-credential list [--user <用户名>]` 列出凭据，并显示每条凭据的**根目录**（相对用户根，
   如 `/homekeeper`）；`create` 的 stderr 摘要里也会打印 root 的 file_id；
 - 令牌明文形如 `pfm_app_…`，库里只存 sha256，明文只打印一次；撤销 = 删行，立即失效；
@@ -374,9 +379,26 @@ db:
 auth:
   local:
     jwt_secret: ""                   # 留空则首次启动自动生成到 <DataDir>/jwt_secret
+    # login_enabled: false           # 不填时：启用 OIDC 默认关闭本地密码登录；显式 true 为应急开关
+  # 可选：Authentik / 通用 OIDC 登录。PFM 与 Homekeeper 使用同一个 Authentik 时，
+  # 两个应用各自建 Provider/Application，账号由 Authentik 统一。
+  oidc:
+    enabled: false
+    issuer: "https://auth.example.com/application/o/pfm/"
+    client_id: "pfm"
+    client_secret: "replace-with-oidc-client-secret"
+    redirect_url: "https://pfm.example.com/auth/oidc/callback"
+    allowed_groups: ["pfm-users"]
+    admin_groups: []                 # 这些组的成员登录后标记为 PFM 管理员
+    default_provider_ids: []         # 自动新建用户时默认分配的存储提供者；留空需管理员分配根目录
 ```
 
 存储提供者的配置不在这个文件里：新增提供者时按驱动元数据填表，存进数据库。
+
+认证说明：启用 OIDC 后，`users` 表仍保留（用于文件归属、配额、管理员标记等），首次 OIDC
+登录按 `(issuer, subject)` 关联本地用户，本地已有同名用户默认自动关联，否则自动建号。
+`allowed_groups` / `admin_groups` 依赖 ID token 中的组声明，需在 Authentik 的 Provider 中
+配置对应 scope/属性映射。客户端使用 PFM 自己签发的 JWT，不直接使用 Authentik access token。
 
 ## 接口约定
 

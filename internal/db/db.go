@@ -139,6 +139,7 @@ func autoMigrate() error {
 		&entity.BackupFileRecordORM{},
 		&entity.UserSpaceORM{},
 		&entity.UserORM{},
+		&UserOIDCIdentity{},
 		&entity.WebdavAccountORM{},
 		&entity.McpTokenORM{},
 		&entity.AppCredentialORM{},

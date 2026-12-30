@@ -348,10 +348,11 @@ func AssignRootDir(ctx context.Context, req *native.AssignRootDirReq) (*native.A
 	if mErr := RequireAdmin(ctx); mErr != nil {
 		return nil, mErr
 	}
+	return assignRootDir(ctx, req.GetUserId(), req.GetProviderIds())
+}
 
-	targetUserID := req.GetUserId()
-	providerIds := req.GetProviderIds()
-
+// assignRootDir 不加管理员校验的内部实现：管理员分配与 OIDC 首次登录的默认提供者引导共用。
+func assignRootDir(ctx context.Context, targetUserID string, providerIds []uint32) (*native.AssignRootDirResp, *models.Err) {
 	if len(providerIds) == 0 {
 		return nil, &models.Err{
 			E: fmt.Errorf("至少需要指定一个存储提供者"),

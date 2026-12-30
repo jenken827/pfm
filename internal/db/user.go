@@ -48,6 +48,9 @@ func ListUsers() ([]*entity.UserORM, error) {
 // DeleteUser 删除本地认证用户（硬删除）
 // 返回 gorm.ErrRecordNotFound 表示用户不存在
 func DeleteUser(userID string) error {
+	if err := DeleteOIDCIdentitiesByUser(userID); err != nil {
+		return err
+	}
 	result := db.Where("user_id = ?", userID).Delete(&entity.UserORM{})
 	if result.Error != nil {
 		return result.Error

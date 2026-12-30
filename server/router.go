@@ -19,6 +19,8 @@ func route(mux *http.ServeMux) {
 	// --- 裸 HTTP 路由 ---
 	healthRoute(mux)
 	authRoute(mux)
+	// 外部应用（homekeeper）自助授权：应用登记 + 浏览器授权页 + 应用轮询
+	api.AppConnectRoute(mux)
 	userAvatarRoute(mux)
 	webdavRoute(mux)
 	fileViewerRoute(mux)
@@ -55,6 +57,8 @@ func healthRoute(mux *http.ServeMux) {
 func authRoute(mux *http.ServeMux) {
 	// 本地认证登录（users 表 + HS256 JWT）——登录接口本身不需要鉴权
 	mux.HandleFunc("/api/auth/login", api.LoginHandler)
+	// OIDC 登录（Authentik 等）与认证能力探测
+	api.OIDCRoute(mux)
 }
 
 // userAvatarRoute 用户头像读取路由（公开，见 api.AvatarHandler 注释）

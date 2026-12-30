@@ -33,6 +33,11 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !auth.LocalLoginEnabled() {
+		http.Error(w, "local password login is disabled; use OIDC login", http.StatusForbidden)
+		return
+	}
+
 	req := &native.LoginReq{}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxLoginBodyBytes))
 	if err != nil {

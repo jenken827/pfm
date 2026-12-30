@@ -107,10 +107,12 @@ type PhotoDateConfig struct {
 }
 
 // AuthConfig 认证配置
-// 本地认证：users 表（bcrypt）+ 自签 HS256 JWT（无外部认证服务依赖）
+// 本地用户表（bcrypt）仍保留；可由 Authentik / 通用 OIDC 作为登录入口。
 type AuthConfig struct {
 	// 本地认证配置
 	Local LocalAuthConfig `json:"local" yaml:"local"`
+	// OIDC 登录（Authentik 等）
+	OIDC OIDCConfig `json:"oidc" yaml:"oidc"`
 }
 
 // LocalAuthConfig 本地认证配置
@@ -120,6 +122,30 @@ type LocalAuthConfig struct {
 	JWTSecret string `json:"jwt_secret" yaml:"jwt_secret"`
 	// Token 有效期（小时），默认 720（30 天）
 	TokenTTLHours int `json:"token_ttl_hours" yaml:"token_ttl_hours"`
+	// LoginEnabled 是否允许本地密码登录；不填时：未启用 OIDC 为 true，启用 OIDC 为 false
+	LoginEnabled *bool `json:"login_enabled" yaml:"login_enabled"`
+}
+
+// OIDCConfig 外部身份提供方登录配置
+//
+// 本地 users 表保留；首次 OIDC 登录按 (issuer, subject) 关联本地用户或按配置创建。
+type OIDCConfig struct {
+	Enabled      bool     `json:"enabled" yaml:"enabled"`
+	Issuer       string   `json:"issuer" yaml:"issuer"`
+	ClientID     string   `json:"client_id" yaml:"client_id"`
+	ClientSecret string   `json:"client_secret" yaml:"client_secret"`
+	RedirectURL  string   `json:"redirect_url" yaml:"redirect_url"`
+	Scopes       []string `json:"scopes" yaml:"scopes"`
+	// AllowedGroups 非空时，只有属于这些 Authentik 组的用户才能登录/建号
+	AllowedGroups []string `json:"allowed_groups" yaml:"allowed_groups"`
+	// AdminGroups 属于这些组的用户登录时标记为管理员（只升不降；本地 is_admin 仍可手工维护）
+	AdminGroups []string `json:"admin_groups" yaml:"admin_groups"`
+	// AutoCreateUsers 首次登录是否自动创建本地用户；默认 true
+	AutoCreateUsers *bool `json:"auto_create_users" yaml:"auto_create_users"`
+	// LinkExistingByUsername 首次 OIDC 登录时，本地已有同名且未绑定 OIDC 的用户是否自动关联；默认 true
+	LinkExistingByUsername *bool `json:"link_existing_by_username" yaml:"link_existing_by_username"`
+	// DefaultProviderIDs 自动创建用户时默认分配的存储提供者；空则由管理员在后台分配
+	DefaultProviderIDs []uint32 `json:"default_provider_ids" yaml:"default_provider_ids"`
 }
 
 // UploadConfig 上传配置
