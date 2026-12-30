@@ -14,6 +14,7 @@ import (
 	"github.com/jenken827/pfm-proto/proto/gen/native"
 	"github.com/jenken827/pfm/globals"
 	"github.com/jenken827/pfm/internal/db"
+	"github.com/jenken827/pfm/internal/quota"
 	"github.com/jenken827/pfm/internal/service"
 	"github.com/jenken827/pfm/pkg/llog"
 	"github.com/jenken827/pfm/utils"
@@ -54,6 +55,8 @@ const (
 	KindExists
 	// KindInvalid 路径形状不合法（指向根、集合 URI 等）
 	KindInvalid
+	// KindQuota 超出用户存储配额
+	KindQuota
 	// KindInternal 宿主内部失败（IO / 入库 / 分发）
 	KindInternal
 )
@@ -271,6 +274,9 @@ func (t *hostFileTree) Create(ctx context.Context, p string, body io.Reader, ove
 		Overwrite: &overwrite,
 	}
 	if _, mErr := service.UploadWebdavFromTemp(ctx, uploadReq, tempPath); mErr != nil {
+		if quota.IsExceeded(mErr.E) {
+			return nil, treeError(KindQuota, mErr.E.Error(), mErr.E)
+		}
 		return nil, treeError(KindInternal, "upload failed: "+mErr.E.Error(), nil)
 	}
 

@@ -1028,10 +1028,18 @@ func RestoreFileHistory(ctx context.Context, req *native.RestoreFileHistoryReq) 
 			Size:    &targetSize,
 			IsReady: utils.BoolPtr(true),
 		}
-		taken, updateErr := db.UpdateFileWithHistoryCAS(ctx, f, file, myVersion)
-		if updateErr != nil {
-			llog.C(ctx).Errorf("restore history (overwrite) failed: %v", updateErr)
-			return &models.Err{E: updateErr, C: native.RespCode_DB_ERROR}
+		ownerID := strPtrVal(file.OwnerId)
+		if ownerID == "" {
+			ownerID = getCurrentUserIDFromCtx(ctx)
+		}
+		taken := false
+		if qErr := writeFileWithQuota(ownerID, targetSize, utils.DerefUint64(file.Size), func() error {
+			var updateErr error
+			taken, updateErr = db.UpdateFileWithHistoryCAS(ctx, f, file, myVersion)
+			return updateErr
+		}); qErr != nil {
+			llog.C(ctx).Errorf("restore history (overwrite) failed: %v", qErr.E)
+			return qErr
 		}
 		if !taken {
 			return &models.Err{
@@ -1039,6 +1047,7 @@ func RestoreFileHistory(ctx context.Context, req *native.RestoreFileHistoryReq) 
 				C: native.RespCode_ALREADY_EXISTS,
 			}
 		}
+		MarkFileCapacityChanged(ownerID)
 		llog.C(ctx).Infof("file restored to history version, file_id: %s, history_id: %d, hash: %s",
 			fileID, *req.HistoryId, targetHash)
 		return nil
@@ -1085,10 +1094,13 @@ func RestoreFileHistory(ctx context.Context, req *native.RestoreFileHistoryReq) 
 		OwnerId:  &ownerID,
 		Version:  &myVersion,
 	}
-	if err := db.CreateFile(newFile); err != nil {
-		llog.C(ctx).Errorf("restore history (new name) create file failed: %v", err)
-		return &models.Err{E: err, C: native.RespCode_DB_ERROR}
+	if qErr := writeFileWithQuota(ownerID, targetSize, 0, func() error {
+		return db.CreateFile(newFile)
+	}); qErr != nil {
+		llog.C(ctx).Errorf("restore history (new name) create file failed: %v", qErr.E)
+		return qErr
 	}
+	MarkFileCapacityChanged(ownerID)
 	llog.C(ctx).Infof("file history restored as new file, history_id: %d, new_file_id: %s, name: %s",
 		*req.HistoryId, strPtrVal(newFile.Id), finalName)
 	return nil
