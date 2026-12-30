@@ -1,3 +1,5 @@
+[English](README.en.md) | 简体中文
+
 # PFM
 
 **PFM（Personal File Manager）的服务端**：单个自包含的 Go 二进制，纯 REST/JSON，负责虚拟目录、
