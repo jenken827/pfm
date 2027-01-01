@@ -30,6 +30,13 @@ func EnsureDirPath(ctx context.Context, req *native.EnsureDirPathReq) (*native.E
 	if userID == "" {
 		return nil, &models.Err{E: errors.New("unauthorized"), C: native.RespCode_TOKEN_INVALID}
 	}
+	// 目标父目录必须归当前用户所有，不能借 mkdir -p 在他人目录下建子目录。
+	if !CheckOwnership(ctx, req.GetParentId()) {
+		return nil, &models.Err{
+			E: fmt.Errorf("permission denied: no access to directory %s", req.GetParentId()),
+			C: native.RespCode_PARAMS_ERROR,
+		}
+	}
 	folderID, err := ensureDirPathForOwner(userID, req.GetParentId(), req.GetPath())
 	if err == nil {
 		return &native.EnsureDirPathResp{FolderId: &folderID}, nil

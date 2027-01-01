@@ -47,6 +47,13 @@ func parseSubfolderIndex(name string) (int, bool) {
 func GetOrCreateSubfolder(ctx context.Context, req *native.GetOrCreateSubfolderReq) (*native.GetOrCreateSubfolderResp, *models.Err) {
 	userID := getCurrentUserIDFromCtx(ctx)
 	parentID := req.GetParentId()
+	// 目标父目录必须归当前用户所有，否则会在他人相册备份目录下新建自己的编号目录。
+	if !CheckOwnership(ctx, parentID) {
+		return nil, &models.Err{
+			E: fmt.Errorf("permission denied: no access to directory %s", parentID),
+			C: native.RespCode_PARAMS_ERROR,
+		}
+	}
 
 	folders, err := db.GetSubfoldersByParentID(parentID, userID)
 	if err != nil {
